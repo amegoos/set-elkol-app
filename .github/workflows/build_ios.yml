@@ -16,6 +16,22 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
 
+      - name: Record Source Revision & Signing Mode
+        id: meta
+        run: |
+          echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "commit_short=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          if [ -n "${{ secrets.APPLE_CERT_BASE64 }}" ] && \
+             [ -n "${{ secrets.APPLE_CERT_PASSWORD }}" ] && \
+             [ -n "${{ secrets.APPLE_PROVISION_PROFILE_BASE64 }}" ] && \
+             [ -n "${{ secrets.APPLE_TEAM_ID }}" ]; then
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Detected Apple signing secrets — building signed IPA."
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "Apple signing secrets not configured — building unsigned IPA for Sideloadly / AltStore."
+          fi
+
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -29,12 +45,83 @@ jobs:
       - name: Generate App Icons
         run: dart run flutter_launcher_icons
 
+      - name: Install CocoaPods Dependencies
+        run: |
+          cd ios
+          pod install
+          cd ..
+
       - name: Verify Code Quality
         run: |
           flutter analyze
           flutter test
 
-      - name: Build iOS Application (Unsigned IPA)
+      - name: Setup Apple Signing Certificate & Provisioning Profile (Optional)
+        if: steps.meta.outputs.signed == 'true'
+        env:
+          APPLE_CERT_BASE64: ${{ secrets.APPLE_CERT_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_PROVISION_PROFILE_BASE64: ${{ secrets.APPLE_PROVISION_PROFILE_BASE64 }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          RUNNER_TEMP_KEYCHAIN="build.keychain-db"
+          KC_PASS="${KEYCHAIN_PASSWORD:-github-actions-temp-pass}"
+          CERT_PATH="$RUNNER_TEMP/apple_cert.p12"
+          PROFILE_PATH="$RUNNER_TEMP/profile.mobileprovision"
+
+          echo "$APPLE_CERT_BASE64" | base64 --decode > "$CERT_PATH"
+          echo "$APPLE_PROVISION_PROFILE_BASE64" | base64 --decode > "$PROFILE_PATH"
+
+          security create-keychain -p "$KC_PASS" "$RUNNER_TEMP_KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$RUNNER_TEMP_KEYCHAIN"
+          security unlock-keychain -p "$KC_PASS" "$RUNNER_TEMP_KEYCHAIN"
+          security import "$CERT_PATH" -P "$APPLE_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$RUNNER_TEMP_KEYCHAIN"
+          security list-keychain -d user -s "$RUNNER_TEMP_KEYCHAIN"
+          security default-keychain -s "$RUNNER_TEMP_KEYCHAIN"
+
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          PROFILE_UUID=$(/usr/libexec/PlistBuddy -c 'Print :UUID' /dev/stdin <<< "$(security cms -D -i "$PROFILE_PATH")")
+          PROFILE_NAME=$(/usr/libexec/PlistBuddy -c 'Print :Name' /dev/stdin <<< "$(security cms -D -i "$PROFILE_PATH")")
+          cp "$PROFILE_PATH" "$HOME/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.mobileprovision"
+
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>ad-hoc</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>teamID</key>
+            <string>${{ secrets.APPLE_TEAM_ID }}</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>com.setelkol.app</key>
+              <string>${PROFILE_NAME}</string>
+            </dict>
+          </dict>
+          </plist>
+          EOF
+
+          rm -f "$CERT_PATH" "$PROFILE_PATH"
+
+      - name: Build Signed iOS IPA
+        if: steps.meta.outputs.signed == 'true'
+        run: |
+          flutter build ipa --release \
+            --export-options-plist="$RUNNER_TEMP/ExportOptions.plist" \
+            --dart-define=FIREBASE_PROJECT_ID=set-elkol \
+            --dart-define=FIREBASE_DB_URL=https://set-elkol-default-rtdb.firebaseio.com \
+            --dart-define=GOOGLE_MAPS_API_KEY=${{ secrets.GOOGLE_MAPS_API_KEY }} \
+            --dart-define=INSTAPAY_ENABLED=true \
+            --dart-define=VODAFONE_CASH_ENABLED=true
+          SIGNED_IPA=$(ls build/ios/ipa/*.ipa | head -n 1)
+          mkdir -p build/ios/artifacts
+          cp "$SIGNED_IPA" build/ios/artifacts/SetElKol.ipa
+
+      - name: Build Unsigned iOS IPA (For Sideloadly / AltStore)
+        if: steps.meta.outputs.signed == 'false'
         run: |
           flutter build ios --release --no-codesign \
             --dart-define=FIREBASE_PROJECT_ID=set-elkol \
@@ -42,19 +129,70 @@ jobs:
             --dart-define=GOOGLE_MAPS_API_KEY=${{ secrets.GOOGLE_MAPS_API_KEY }} \
             --dart-define=INSTAPAY_ENABLED=true \
             --dart-define=VODAFONE_CASH_ENABLED=true
+          mkdir -p build/ios/artifacts
           cd build/ios/iphoneos
+          rm -rf Payload SetElKol.ipa
           mkdir -p Payload
-          cp -r Runner.app Payload/
-          zip -r SetElKol.ipa Payload
+          cp -a Runner.app Payload/
+          zip -ry ../artifacts/SetElKol.ipa Payload
+          cp ../artifacts/SetElKol.ipa SetElKol.ipa
+
+      - name: Verify IPA Bundle Metadata & Signing
+        run: |
+          IPA_PATH="build/ios/artifacts/SetElKol.ipa"
+          test -f "$IPA_PATH"
+          WORK_VERIFY="$RUNNER_TEMP/ipa_verify"
+          rm -rf "$WORK_VERIFY"
+          unzip -q "$IPA_PATH" -d "$WORK_VERIFY"
+          APP_PATH=$(find "$WORK_VERIFY/Payload" -maxdepth 1 -name "*.app" | head -n 1)
+          test -d "$APP_PATH"
+
+          BUNDLE_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP_PATH/Info.plist")
+          SHORT_VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Info.plist")
+          BUILD_VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP_PATH/Info.plist")
+          MIN_OS=$(/usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$APP_PATH/Info.plist" 2>/dev/null || echo "13.0")
+          HAS_PLIST=$(test -f "$APP_PATH/GoogleService-Info.plist" && echo "yes" || echo "no")
+          IPA_SIZE=$(stat -f%z "$IPA_PATH")
+          SIGN_INFO=$(codesign -dvv "$APP_PATH" 2>&1 || echo "UNSIGNED (no-codesign; re-sign with Sideloadly or AltStore)")
+
+          {
+            echo "### iOS IPA Verification"
+            echo "- Commit: \`${{ steps.meta.outputs.commit_sha }}\`"
+            echo "- Signed: \`${{ steps.meta.outputs.signed }}\`"
+            echo "- Bundle ID: \`${BUNDLE_ID}\`"
+            echo "- Version: \`${SHORT_VER}+${BUILD_VER}\`"
+            echo "- MinimumOSVersion: \`${MIN_OS}\`"
+            echo "- GoogleService-Info.plist bundled: \`${HAS_PLIST}\`"
+            echo "- IPA Size (bytes): \`${IPA_SIZE}\`"
+            echo '```'
+            echo "$SIGN_INFO"
+            echo '```'
+          } | tee build/ios/artifacts/build_metadata.txt >> "$GITHUB_STEP_SUMMARY"
+
+          test "$BUNDLE_ID" = "com.setelkol.app"
+          test "$HAS_PLIST" = "yes"
+
+      - name: Cleanup Temporary Signing Keychain
+        if: always() && steps.meta.outputs.signed == 'true'
+        run: |
+          security delete-keychain "build.keychain-db" || true
 
       - name: Upload iOS IPA Artifact
         uses: actions/upload-artifact@v4
         with:
           name: set-elkol-ios-ipa
-          path: build/ios/iphoneos/SetElKol.ipa
-          retention-days: 14
+          path: build/ios/artifacts/SetElKol.ipa
+          retention-days: 30
 
-      - name: Upload Runner.app (For Simulator / Direct testing)
+      - name: Upload IPA Verification Report
+        uses: actions/upload-artifact@v4
+        with:
+          name: set-elkol-ios-metadata
+          path: build/ios/artifacts/build_metadata.txt
+          retention-days: 30
+
+      - name: Upload Runner.app (For Simulator / Direct Inspection)
+        if: steps.meta.outputs.signed == 'false'
         uses: actions/upload-artifact@v4
         with:
           name: set-elkol-runner-app
