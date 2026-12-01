@@ -1,0 +1,7 @@
+# Copy this file to android/key.properties (NEVER commit key.properties or .jks files)
+# Or provide ANDROID_KEYSTORE_PATH / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD env vars.
+# Relative paths in storeFile resolve from android/app/; forward-slashed absolute paths avoid ambiguity on Windows.
+storeFile=D:/set elkol app/release-keys/setelkol-upload-keystore.jks
+storePassword=REPLACE_WITH_STRONG_STORE_PASSWORD
+keyAlias=setelkol-upload
+keyPassword=REPLACE_WITH_STRONG_KEY_PASSWORD

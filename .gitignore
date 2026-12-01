@@ -30,13 +30,32 @@ migrate_working_dir/
 .pub/
 /build/
 
-# Environment files
+# Environment files & secrets
 .env
 .env.*
 !.env.example
+*.secret
+.secret.local
+functions/.env
+functions/.env.*
+!functions/.env.example
+functions/.secret.local
+functions/lib/
 
-# Android build outputs & local caches
+# Keystores & release signing secrets
+*.jks
+*.keystore
+*.p12
+*.pkcs12
+*.mobileprovision
+key.properties
+**/android/key.properties
+
+# Debug logs & build caches
+*-debug.log
+firebase-debug.log*
 .gradle/
+**/.gradle/
 **/android/.gradle/
 **/android/app/.cxx/
 **/android/local.properties
@@ -47,3 +66,5 @@ build/
 *.ipa
 *.zip
 extracted_ipa/
+ios/set-elkol-ios-ipa*
+ios/SetElKol_latest.zip

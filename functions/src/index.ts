@@ -2,6 +2,9 @@ import * as crypto from "crypto";
 import * as admin from "firebase-admin";
 import { onCall, onRequest, HttpsError } from "firebase-functions/v2/https";
 import { onValueWritten } from "firebase-functions/v2/database";
+import { defineSecret } from "firebase-functions/params";
+
+const paymobHmacSecret = defineSecret("PAYMOB_HMAC_SECRET");
 import {
   ActorRole,
   computePromoDiscount,
@@ -492,17 +495,27 @@ export const updateOrderStatus = onCall(async (request) => {
 /**
  * Paymob Server-to-Server HMAC-SHA512 webhook verification.
  */
-export const verifyPaymobWebhook = onRequest(async (req, res) => {
-  if (req.method !== "POST") {
-    res.status(405).json({ error: "Method not allowed" });
-    return;
-  }
+export const verifyPaymobWebhook = onRequest(
+  { secrets: [paymobHmacSecret] },
+  async (req, res) => {
+    if (req.method !== "POST") {
+      res.status(405).json({ error: "Method not allowed" });
+      return;
+    }
 
-  const hmacSecret = process.env.PAYMOB_HMAC_SECRET ?? "";
-  if (!hmacSecret) {
-    res.status(503).json({ error: "Payment webhook secret not configured." });
-    return;
-  }
+    let hmacSecret = "";
+    try {
+      hmacSecret = paymobHmacSecret.value();
+    } catch {
+      hmacSecret = "";
+    }
+    if (!hmacSecret) {
+      hmacSecret = process.env.PAYMOB_HMAC_SECRET ?? "";
+    }
+    if (!hmacSecret) {
+      res.status(503).json({ error: "Payment webhook secret not configured." });
+      return;
+    }
 
   const receivedHmac = String(req.query.hmac ?? req.headers["x-paymob-hmac"] ?? "");
   const obj = (req.body?.obj ?? req.body ?? {}) as Record<string, unknown>;
@@ -581,11 +594,14 @@ export const verifyPaymobWebhook = onRequest(async (req, res) => {
 
   const isRefunded = obj.is_refunded === true || obj.is_voided === true;
   const isSuccess = !isRefunded && obj.success === true;
+  const isPending = !isRefunded && !isSuccess && obj.pending === true;
   const nextStatus = isRefunded
     ? "refunded"
     : isSuccess
       ? "verified"
-      : "failed";
+      : isPending
+        ? "pending"
+        : "failed";
 
   const txId = String(obj.id ?? "").trim();
   const txKey = txId ? `paymob_${txId}` : `paymob_${merchantOrderId}`;

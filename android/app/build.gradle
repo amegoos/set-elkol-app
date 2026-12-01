@@ -53,29 +53,52 @@ android {
         ]
     }
 
+    def keystoreProperties = new Properties()
+    def keystorePropertiesFile = rootProject.file('key.properties')
+    if (keystorePropertiesFile.exists()) {
+        keystorePropertiesFile.withReader('UTF-8') { reader ->
+            keystoreProperties.load(reader)
+        }
+    }
+
+    def releaseStoreFile = keystoreProperties.getProperty('storeFile') ?:
+        System.getenv('ANDROID_KEYSTORE_PATH') ?:
+        System.getenv('SIGNING_STORE_FILE')
+    def releaseStorePassword = keystoreProperties.getProperty('storePassword') ?:
+        System.getenv('ANDROID_KEYSTORE_PASSWORD') ?:
+        System.getenv('SIGNING_STORE_PASSWORD')
+    def releaseKeyAlias = keystoreProperties.getProperty('keyAlias') ?:
+        System.getenv('ANDROID_KEY_ALIAS') ?:
+        System.getenv('SIGNING_KEY_ALIAS')
+    def releaseKeyPassword = keystoreProperties.getProperty('keyPassword') ?:
+        System.getenv('ANDROID_KEY_PASSWORD') ?:
+        System.getenv('SIGNING_KEY_PASSWORD')
+
+    def resolvedKeystoreFile = releaseStoreFile ? file(releaseStoreFile) : null
+    def hasReleaseKeystore = resolvedKeystoreFile != null &&
+        resolvedKeystoreFile.exists() &&
+        releaseStorePassword &&
+        releaseKeyAlias &&
+        releaseKeyPassword
+
     signingConfigs {
         release {
-            def keystoreProperties = new Properties()
-            def keystorePropertiesFile = rootProject.file('key.properties')
-            if (keystorePropertiesFile.exists()) {
-                keystorePropertiesFile.withReader('UTF-8') { reader ->
-                    keystoreProperties.load(reader)
-                }
-                if (keystoreProperties['storeFile']) {
-                    storeFile file(keystoreProperties['storeFile'])
-                    storePassword keystoreProperties['storePassword']
-                    keyAlias keystoreProperties['keyAlias']
-                    keyPassword keystoreProperties['keyPassword']
-                }
+            if (hasReleaseKeystore) {
+                storeFile resolvedKeystoreFile
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
             }
         }
     }
 
     buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+        }
         release {
-            def hasReleaseKeystore = rootProject.file('key.properties').exists()
             if (!hasReleaseKeystore) {
-                logger.warn("WARNING: android/key.properties not found. Release build uses debug signingConfig and is NOT suitable for Play Store upload.")
+                logger.warn("WARNING: Release signing credentials (android/key.properties or ANDROID_KEYSTORE_* env vars) not found. Falling back to debug signingConfig — NOT suitable for Google Play Store upload.")
             }
             signingConfig hasReleaseKeystore ? signingConfigs.release : signingConfigs.debug
             minifyEnabled true
