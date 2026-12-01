@@ -1,6 +1,9 @@
+import 'dart:typed_data';
+
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../../../../core/domain/entities/support_ticket.dart';
 import '../../../../core/domain/entities/user_profile.dart';
@@ -11,6 +14,8 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_radius.dart';
 import '../../../../core/theme/app_typography.dart';
 import '../../../../core/widgets/app_loading.dart';
+import '../../../../core/widgets/app_smart_image.dart';
+import '../../../admin/presentation/providers/admin_providers.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 
 class TicketConversationScreen extends ConsumerStatefulWidget {
@@ -33,7 +38,10 @@ class _TicketConversationScreenState
   final _replyCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
   bool _sending = false;
-  bool _updatingStatus = false;
+  bool _updatingMeta = false;
+  Uint8List? _pendingImageBytes;
+  String? _pendingImageName;
+  String? _pendingRequestId;
 
   @override
   void initState() {
@@ -55,9 +63,44 @@ class _TicketConversationScreenState
     super.dispose();
   }
 
+  Future<void> _pickAttachment() async {
+    try {
+      final picked = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 1600,
+        imageQuality: 82,
+      );
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      if (bytes.lengthInBytes > 5 * 1024 * 1024) {
+        if (!mounted) return;
+        context.showSnack(
+          context.tr(
+            'حجم الصورة يتجاوز 5 ميجابايت',
+            'Image exceeds 5 MB limit',
+          ),
+          isError: true,
+        );
+        return;
+      }
+      if (!mounted) return;
+      setState(() {
+        _pendingImageBytes = bytes;
+        _pendingImageName = picked.name;
+      });
+    } catch (e) {
+      if (mounted) {
+        context.showSnack(
+          context.tr('تعذر اختيار الصورة: $e', 'Failed to pick image: $e'),
+          isError: true,
+        );
+      }
+    }
+  }
+
   Future<void> _sendReply(SupportTicket? ticket) async {
     final text = _replyCtrl.text.trim();
-    if (text.isEmpty || _sending) return;
+    if ((text.isEmpty && _pendingImageBytes == null) || _sending) return;
 
     final profile = ref.read(currentProfileProvider);
     final fbUser = Firebase.apps.isNotEmpty
@@ -74,6 +117,9 @@ class _TicketConversationScreenState
 
     setState(() => _sending = true);
     try {
+      final svc = ref.read(supportServiceProvider);
+      _pendingRequestId ??= svc.newClientRequestId();
+
       final isAdmin = widget.isAdminView || (profile?.isAdmin ?? false);
       final senderName = profile?.name ??
           fbUser?.displayName ??
@@ -81,29 +127,59 @@ class _TicketConversationScreenState
       final senderRole = isAdmin
           ? 'admin'
           : (profile?.role == UserRole.vendor ? 'vendor' : 'customer');
+      final effectiveMsg = text.isNotEmpty
+          ? text
+          : context.tr('صورة مرفقة', 'Attached screenshot');
 
-      final ok = await ref.read(supportServiceProvider).sendMessage(
-            ticketId: widget.ticketId,
-            senderId: senderId,
-            senderName: senderName,
-            senderRole: senderRole,
-            message: text,
-            isFromAdmin: isAdmin,
-          );
+      final res = await svc.sendMessageWithResult(
+        ticketId: widget.ticketId,
+        senderId: senderId,
+        senderName: senderName,
+        senderRole: senderRole,
+        message: effectiveMsg,
+        isFromAdmin: isAdmin,
+        pendingAttachmentBytes: _pendingImageBytes,
+        pendingAttachmentFileName: _pendingImageName,
+        attachmentOwnerUid: ticket?.userId ?? senderId,
+        clientRequestId: _pendingRequestId,
+        queueIfOffline: true,
+      );
 
       if (!mounted) return;
-      if (ok) {
+      if (res.ok) {
         _replyCtrl.clear();
+        setState(() {
+          _pendingImageBytes = null;
+          _pendingImageName = null;
+          _pendingRequestId = null;
+        });
         if (_scrollCtrl.hasClients) {
           _scrollCtrl.animateTo(
-            _scrollCtrl.position.maxScrollExtent + 120,
+            _scrollCtrl.position.maxScrollExtent + 160,
             duration: const Duration(milliseconds: 250),
             curve: Curves.easeOut,
           );
         }
+      } else if (res.queuedOffline) {
+        _replyCtrl.clear();
+        setState(() {
+          _pendingImageBytes = null;
+          _pendingImageName = null;
+          _pendingRequestId = null;
+        });
+        ref.read(supportOutboxRefreshProvider.notifier).state++;
+        context.showSnack(
+          context.tr(
+            'تم حفظ الرد محلياً لعدم توفر اتصال، ويمكنك إعادة المحاولة.',
+            'Reply saved offline in retry queue.',
+          ),
+        );
       } else {
         context.showSnack(
-          context.tr('تعذر إرسال الرسالة، حاول مرة أخرى', 'Failed to send reply'),
+          context.tr(
+            'تعذر إرسال الرسالة، اضغط إرسال لإعادة المحاولة بأمان',
+            'Failed to send reply; tap send to safely retry',
+          ),
           isError: true,
         );
       }
@@ -113,8 +189,8 @@ class _TicketConversationScreenState
   }
 
   Future<void> _changeStatus(TicketStatus status) async {
-    if (!widget.isAdminView || _updatingStatus) return;
-    setState(() => _updatingStatus = true);
+    if (!widget.isAdminView || _updatingMeta) return;
+    setState(() => _updatingMeta = true);
     try {
       final ok = await ref
           .read(supportServiceProvider)
@@ -127,8 +203,218 @@ class _TicketConversationScreenState
         isError: !ok,
       );
     } finally {
-      if (mounted) setState(() => _updatingStatus = false);
+      if (mounted) setState(() => _updatingMeta = false);
     }
+  }
+
+  Future<void> _changePriority(TicketPriority priority) async {
+    if (!widget.isAdminView || _updatingMeta) return;
+    setState(() => _updatingMeta = true);
+    try {
+      final ok = await ref
+          .read(supportServiceProvider)
+          .updateTicketPriority(widget.ticketId, priority);
+      if (!mounted) return;
+      context.showSnack(
+        ok
+            ? context.tr('تم تحديث الأولوية ✓', 'Priority updated ✓')
+            : context.tr('تعذر تحديث الأولوية', 'Priority update failed'),
+        isError: !ok,
+      );
+    } finally {
+      if (mounted) setState(() => _updatingMeta = false);
+    }
+  }
+
+  Future<void> _showAssignAdminSheet(SupportTicket ticket) async {
+    final admins = await ref.read(authorizedAdminsProvider.future);
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: context.cardBg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              ctx.tr('إسناد التذكرة إلى مشرف معتمد', 'Assign to Authorized Admin'),
+              style: AppTypography.titleMedium
+                  .copyWith(color: ctx.textPrimary, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 10),
+            if (admins.isEmpty)
+              Padding(
+                padding: const EdgeInsets.all(12),
+                child: Text(
+                  ctx.tr(
+                    'لا يوجد مشرفون مسجلون في قائمة /admins بعد',
+                    'No authorized admins registered under /admins yet',
+                  ),
+                  style: AppTypography.bodySmall
+                      .copyWith(color: ctx.textSecondary),
+                ),
+              )
+            else
+              ...admins.map(
+                (a) => ListTile(
+                  leading: const Icon(Icons.admin_panel_settings_rounded,
+                      color: AppColors.primary),
+                  title: Text(a.name,
+                      style: TextStyle(color: ctx.textPrimary)),
+                  subtitle: Text(a.email,
+                      style: TextStyle(color: ctx.textSecondary)),
+                  trailing: ticket.assignedAdminId == a.uid
+                      ? const Icon(Icons.check_circle, color: AppColors.success)
+                      : null,
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    final ok = await ref
+                        .read(supportServiceProvider)
+                        .assignTicket(
+                          ticketId: ticket.id,
+                          assigneeUid: a.uid,
+                        );
+                    if (mounted) {
+                      context.showSnack(
+                        ok
+                            ? context.tr(
+                                'تم إسناد التذكرة إلى ${a.name} ✓',
+                                'Assigned to ${a.name} ✓',
+                              )
+                            : context.tr(
+                                'فشل الإسناد (يتطلب حساب مشرف معتمد)',
+                                'Assignment denied (admin required)',
+                              ),
+                        isError: !ok,
+                      );
+                    }
+                  },
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showAuditHistorySheet(BuildContext context, SupportTicket ticket) {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: context.cardBg,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) => Consumer(
+        builder: (c, sheetRef, _) {
+          final logsAsync = sheetRef.watch(adminAuditLogsProvider);
+          return DraggableScrollableSheet(
+            initialChildSize: 0.55,
+            minChildSize: 0.35,
+            maxChildSize: 0.85,
+            expand: false,
+            builder: (_, scrollCtrl) => Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    ctx.tr(
+                      'سجل التدقيق غير القابل للتعديل (${ticket.displayCode})',
+                      'Immutable Audit Trail (${ticket.displayCode})',
+                    ),
+                    style: AppTypography.titleSmall.copyWith(
+                      color: ctx.textPrimary,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Expanded(
+                    child: logsAsync.when(
+                      loading: () => const AppLoadingSpinner(),
+                      error: (_, __) => AppErrorWidget(
+                        message: ctx.tr('تعذر تحميل السجل', 'Failed to load log'),
+                      ),
+                      data: (logs) {
+                        final matched = logs
+                            .where((l) => l.targetId == ticket.id)
+                            .toList();
+                        if (matched.isEmpty) {
+                          return AppEmptyWidget(
+                            message: ctx.tr(
+                              'لا توجد حركات تدقيق مسجلة لهذه التذكرة بعد',
+                              'No audit logs recorded for this ticket yet',
+                            ),
+                            icon: Icons.history_rounded,
+                          );
+                        }
+                        return ListView.separated(
+                          controller: scrollCtrl,
+                          itemCount: matched.length,
+                          separatorBuilder: (_, __) => const Divider(height: 12),
+                          itemBuilder: (_, idx) {
+                            final l = matched[idx];
+                            return ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: const Icon(Icons.verified_user_outlined,
+                                  color: AppColors.primary, size: 20),
+                              title: Text(l.summary,
+                                  style: AppTypography.bodySmall
+                                      .copyWith(color: ctx.textPrimary)),
+                              subtitle: Text(
+                                '${l.actorName ?? l.actorEmail ?? l.actorUid} • ${_formatDate(l.timestamp)}',
+                                style: AppTypography.labelSmall
+                                    .copyWith(color: ctx.textSecondary),
+                              ),
+                            );
+                          },
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  void _openImageViewer(BuildContext context, String imageUrl) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.black,
+        insetPadding: const EdgeInsets.all(12),
+        child: Stack(
+          children: [
+            InteractiveViewer(
+              child: Center(
+                child: AppSmartImage(
+                  imageUrl: imageUrl,
+                  fit: BoxFit.contain,
+                ),
+              ),
+            ),
+            Positioned(
+              top: 8,
+              right: 8,
+              child: IconButton(
+                icon: const Icon(Icons.close, color: Colors.white),
+                onPressed: () => Navigator.pop(ctx),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   String _formatDate(DateTime dt) {
@@ -152,11 +438,25 @@ class _TicketConversationScreenState
     }
   }
 
+  Color _priorityColor(TicketPriority priority) {
+    switch (priority) {
+      case TicketPriority.low:
+        return Colors.blueGrey;
+      case TicketPriority.normal:
+        return Colors.teal;
+      case TicketPriority.high:
+        return AppColors.warning;
+      case TicketPriority.critical:
+        return AppColors.error;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final isAr = context.isAr;
     final ticketAsync = ref.watch(ticketDetailStreamProvider(widget.ticketId));
     final msgsAsync = ref.watch(ticketMessagesStreamProvider(widget.ticketId));
+    final isOnline = ref.watch(firebaseOnlineProvider).asData?.value ?? true;
     final ticket = ticketAsync.asData?.value;
 
     return Scaffold(
@@ -168,9 +468,37 @@ class _TicketConversationScreenState
               : context.tr('محادثة التذكرة', 'Ticket Conversation'),
           overflow: TextOverflow.ellipsis,
         ),
+        actions: [
+          if (widget.isAdminView && ticket != null) ...[
+            IconButton(
+              tooltip: context.tr('إسناد التذكرة', 'Assign Ticket'),
+              icon: const Icon(Icons.person_add_alt_1_outlined),
+              onPressed: () => _showAssignAdminSheet(ticket),
+            ),
+            IconButton(
+              tooltip: context.tr('سجل التدقيق', 'Audit Trail'),
+              icon: const Icon(Icons.history_rounded),
+              onPressed: () => _showAuditHistorySheet(context, ticket),
+            ),
+          ],
+        ],
       ),
       body: Column(
         children: [
+          if (!isOnline)
+            Container(
+              width: double.infinity,
+              color: AppColors.warning.withValues(alpha: 0.16),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              child: Text(
+                context.tr(
+                  'غير متصل — سيتم حفظ الرسائل لإعادة الإرسال بأمان.',
+                  'Offline — replies will be queued safely for retry.',
+                ),
+                style: AppTypography.labelSmall
+                    .copyWith(color: AppColors.warning, fontWeight: FontWeight.bold),
+              ),
+            ),
           if (ticket != null)
             Container(
               width: double.infinity,
@@ -179,7 +507,11 @@ class _TicketConversationScreenState
               decoration: BoxDecoration(
                 color: context.cardBg,
                 borderRadius: AppRadius.card,
-                border: Border.all(color: context.borderCol),
+                border: Border.all(
+                  color: ticket.isOverdue
+                      ? AppColors.error.withValues(alpha: 0.55)
+                      : context.borderCol,
+                ),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -196,6 +528,23 @@ class _TicketConversationScreenState
                         ),
                       ),
                       const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: _priorityColor(ticket.priority)
+                              .withValues(alpha: 0.14),
+                          borderRadius: AppRadius.chip,
+                        ),
+                        child: Text(
+                          ticket.priority.label(isAr),
+                          style: AppTypography.labelSmall.copyWith(
+                            color: _priorityColor(ticket.priority),
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
                       Container(
                         padding: const EdgeInsets.symmetric(
                             horizontal: 8, vertical: 3),
@@ -245,6 +594,47 @@ class _TicketConversationScreenState
                           icon: Icons.receipt_long_outlined,
                           label: '#${ticket.orderId}',
                         ),
+                      if (ticket.assignedAdminName != null ||
+                          ticket.assignedAdminId != null)
+                        _MetaBadge(
+                          icon: Icons.support_agent_rounded,
+                          label: context.tr(
+                            'المسؤول: ${ticket.assignedAdminName ?? ticket.assignedAdminEmail ?? ticket.assignedAdminId}',
+                            'Assigned: ${ticket.assignedAdminName ?? ticket.assignedAdminEmail ?? ticket.assignedAdminId}',
+                          ),
+                        ),
+                      _MetaBadge(
+                        icon: Icons.timer_outlined,
+                        label: context.tr(
+                          'أول رد: ${SupportTicket.formatDuration(ticket.firstResponseDuration, isAr: isAr)}',
+                          '1st Resp: ${SupportTicket.formatDuration(ticket.firstResponseDuration, isAr: isAr)}',
+                        ),
+                      ),
+                      if (ticket.resolutionDuration != null)
+                        _MetaBadge(
+                          icon: Icons.task_alt_rounded,
+                          label: context.tr(
+                            'زمن الحل: ${SupportTicket.formatDuration(ticket.resolutionDuration, isAr: isAr)}',
+                            'Resolved: ${SupportTicket.formatDuration(ticket.resolutionDuration, isAr: isAr)}',
+                          ),
+                        ),
+                      if (ticket.isOverdue)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: AppColors.error.withValues(alpha: 0.14),
+                            borderRadius: AppRadius.chip,
+                          ),
+                          child: Text(
+                            context.tr('متأخرة SLA', 'Overdue SLA'),
+                            style: AppTypography.labelSmall.copyWith(
+                              color: AppColors.error,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ),
                       _MetaBadge(
                         icon: Icons.schedule_rounded,
                         label: _formatDate(ticket.createdAt),
@@ -252,7 +642,7 @@ class _TicketConversationScreenState
                     ],
                   ),
                   if (widget.isAdminView) ...[
-                    const Divider(height: 18),
+                    const Divider(height: 16),
                     Wrap(
                       spacing: 6,
                       runSpacing: 6,
@@ -269,15 +659,41 @@ class _TicketConversationScreenState
                           TicketStatus.open,
                           TicketStatus.inProgress,
                           TicketStatus.resolved,
+                          TicketStatus.closed,
                         ])
                           ChoiceChip(
                             label: Text(st.label(isAr)),
                             selected: ticket.status == st,
-                            onSelected: _updatingStatus
+                            onSelected: _updatingMeta
                                 ? null
                                 : (_) => _changeStatus(st),
                             selectedColor:
                                 _statusColor(st).withValues(alpha: 0.2),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          context.tr('الأولوية:', 'Priority:'),
+                          style: AppTypography.labelSmall.copyWith(
+                            color: context.textSecondary,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        for (final pr in TicketPriority.values)
+                          ChoiceChip(
+                            label: Text(pr.label(isAr)),
+                            selected: ticket.priority == pr,
+                            onSelected: _updatingMeta
+                                ? null
+                                : (_) => _changePriority(pr),
+                            selectedColor:
+                                _priorityColor(pr).withValues(alpha: 0.2),
                           ),
                       ],
                     ),
@@ -384,6 +800,23 @@ class _TicketConversationScreenState
                                 height: 1.45,
                               ),
                             ),
+                            if (msg.attachmentUrl != null &&
+                                msg.attachmentUrl!.isNotEmpty) ...[
+                              const SizedBox(height: 8),
+                              GestureDetector(
+                                onTap: () =>
+                                    _openImageViewer(context, msg.attachmentUrl!),
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(10),
+                                  child: AppSmartImage(
+                                    imageUrl: msg.attachmentUrl!,
+                                    height: 150,
+                                    width: double.infinity,
+                                    fit: BoxFit.cover,
+                                  ),
+                                ),
+                              ),
+                            ],
                             const SizedBox(height: 5),
                             Text(
                               _formatDate(msg.createdAt),
@@ -402,9 +835,45 @@ class _TicketConversationScreenState
             ),
           ),
 
+          if (_pendingImageBytes != null)
+            Container(
+              color: context.cardBg,
+              padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
+              child: Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Image.memory(
+                      _pendingImageBytes!,
+                      width: 48,
+                      height: 48,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _pendingImageName ?? 'screenshot.jpg',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTypography.bodySmall
+                          .copyWith(color: context.textPrimary),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close, size: 18),
+                    onPressed: () => setState(() {
+                      _pendingImageBytes = null;
+                      _pendingImageName = null;
+                    }),
+                  ),
+                ],
+              ),
+            ),
+
           // Reply Box
           Container(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+            padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
             decoration: BoxDecoration(
               color: context.cardBg,
               border: Border(top: BorderSide(color: context.borderCol)),
@@ -413,6 +882,12 @@ class _TicketConversationScreenState
               top: false,
               child: Row(
                 children: [
+                  IconButton(
+                    tooltip: context.tr('إرفاق صورة', 'Attach image'),
+                    icon: const Icon(Icons.add_photo_alternate_outlined,
+                        color: AppColors.primary),
+                    onPressed: _sending ? null : _pickAttachment,
+                  ),
                   Expanded(
                     child: TextField(
                       controller: _replyCtrl,

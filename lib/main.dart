@@ -2,6 +2,7 @@ import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_database/firebase_database.dart';
+import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -38,6 +39,7 @@ void main() async {
   await Hive.initFlutter();
   await Hive.openBox<String>('cart_box');
   await Hive.openBox<String>('search_history_box');
+  await Hive.openBox<String>('support_outbox_box');
   final _ = AppConfig.firebaseProjectId;
 
   // Initialize Firebase cleanly (Android native provider may pre-init [DEFAULT])
@@ -66,6 +68,7 @@ void main() async {
       await FirebaseAuth.instance.useAuthEmulator(host, 19099);
       FirebaseDatabase.instance.useDatabaseEmulator(host, 19000);
       FirebaseFunctions.instance.useFunctionsEmulator(host, 15001);
+      await FirebaseStorage.instance.useStorageEmulator(host, 19199);
       debugPrint('[Firebase] Connected to local emulator at $host');
     } else {
       debugPrint('[Firebase] Ready with project: set-elkol');

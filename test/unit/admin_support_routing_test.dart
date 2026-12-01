@@ -1,8 +1,11 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:set_elkol_app/core/constants/route_names.dart';
 import 'package:set_elkol_app/core/data/demo_data_service.dart';
+import 'package:set_elkol_app/core/domain/entities/order_model.dart';
 import 'package:set_elkol_app/core/domain/entities/promo_code.dart';
 import 'package:set_elkol_app/core/domain/entities/support_ticket.dart';
 import 'package:set_elkol_app/core/domain/entities/user_profile.dart';
@@ -16,10 +19,35 @@ import 'package:set_elkol_app/features/admin/presentation/providers/admin_provid
 import 'package:set_elkol_app/features/admin/presentation/screens/admin_dashboard_screen.dart';
 import 'package:set_elkol_app/features/auth/presentation/providers/auth_provider.dart';
 import 'package:set_elkol_app/features/auth/presentation/screens/access_denied_screen.dart';
+import 'package:set_elkol_app/features/customer/presentation/providers/customer_providers.dart';
+import 'package:set_elkol_app/features/customer/presentation/screens/orders_screen.dart';
 import 'package:set_elkol_app/features/customer/presentation/screens/support_screen.dart';
 import 'package:set_elkol_app/features/customer/presentation/screens/ticket_conversation_screen.dart';
 
 class _TestSupportService extends Fake implements SupportService {
+  final List<SupportOutboxItem> outbox = [];
+  final List<AdminAuditLog> auditLogs = [
+    AdminAuditLog(
+      id: 'audit-1',
+      action: 'ticket_assign',
+      actorUid: 'admin-1',
+      actorEmail: 'setelkol.support@gmail.com',
+      actorName: 'إدارة ست الكل',
+      targetType: 'support_ticket',
+      targetId: 'tkt-vend-1',
+      summary: 'Assigned TKT-V20002 to setelkol.support@gmail.com',
+      timestamp: DateTime(2026, 12, 1, 10, 10),
+    ),
+  ];
+  final List<Map<String, dynamic>> adminNotifs = [
+    {
+      'id': 'an-1',
+      'title': 'تذكرة حرجة جديدة',
+      'body': 'شكوى عاجلة في الطلب #ORD-101',
+      'ticket_id': 'tkt-vend-1',
+      'is_read': false,
+    },
+  ];
   final List<SupportTicket> _tickets = [
     SupportTicket(
       id: 'tkt-cust-1',
@@ -32,6 +60,12 @@ class _TestSupportService extends Fake implements SupportService {
       subject: 'استفسار عن موعد التوصيل',
       orderId: 'ORD-101',
       status: TicketStatus.inProgress,
+      priority: TicketPriority.high,
+      assignedAdminId: 'admin-1',
+      assignedAdminName: 'إدارة ست الكل',
+      assignedAdminEmail: 'setelkol.support@gmail.com',
+      firstResponseAt: DateTime(2026, 12, 1, 9, 15),
+      firstResponseMs: 900000,
       lastMessage: 'جاري المتابعة مع المندوب',
       lastSenderIsAdmin: true,
       unreadByUser: 1,
@@ -49,6 +83,9 @@ class _TestSupportService extends Fake implements SupportService {
       category: SupportCategory.vendorSupport,
       subject: 'تحديث بيانات المطبخ',
       status: TicketStatus.open,
+      priority: TicketPriority.critical,
+      firstResponseDueAt: DateTime(2025, 1, 1),
+      resolutionDueAt: DateTime(2025, 1, 2),
       lastMessage: 'يرجى مراجعة التوثيق',
       lastSenderIsAdmin: false,
       unreadByAdmin: 1,
@@ -110,6 +147,9 @@ class _TestSupportService extends Fake implements SupportService {
     String? senderRole,
     bool isFromAdmin = false,
     TicketStatus? nextStatusIfAdmin,
+    String? attachmentUrl,
+    String? attachmentPath,
+    String? clientRequestId,
   }) async {
     _messages.putIfAbsent(ticketId, () => []).add(
           SupportMessage(
@@ -120,11 +160,121 @@ class _TestSupportService extends Fake implements SupportService {
             senderRole: senderRole ?? 'customer',
             message: message,
             isFromAdmin: isFromAdmin,
+            attachmentUrl: attachmentUrl,
+            attachmentPath: attachmentPath,
+            clientRequestId: clientRequestId,
             createdAt: DateTime.now(),
           ),
         );
     return true;
   }
+
+  @override
+  Future<SupportActionResult> sendMessageWithResult({
+    required String ticketId,
+    required String senderId,
+    required String message,
+    String? senderName,
+    String? senderRole,
+    bool isFromAdmin = false,
+    TicketStatus? nextStatusIfAdmin,
+    Uint8List? pendingAttachmentBytes,
+    String? pendingAttachmentFileName,
+    String? attachmentOwnerUid,
+    String? attachmentUrl,
+    String? attachmentPath,
+    String? clientRequestId,
+    bool queueIfOffline = true,
+  }) async {
+    await sendMessage(
+      ticketId: ticketId,
+      senderId: senderId,
+      message: message,
+      senderName: senderName,
+      senderRole: senderRole,
+      isFromAdmin: isFromAdmin,
+      nextStatusIfAdmin: nextStatusIfAdmin,
+      attachmentUrl: attachmentUrl,
+      attachmentPath: attachmentPath,
+      clientRequestId: clientRequestId,
+    );
+    return const SupportActionResult(ok: true);
+  }
+
+  @override
+  Future<SupportActionResult> createTicketWithResult({
+    required String userId,
+    required String subject,
+    required String initialMessage,
+    String userRole = 'customer',
+    String? userName,
+    String? userEmail,
+    SupportCategory category = SupportCategory.general,
+    TicketPriority priority = TicketPriority.normal,
+    String? orderId,
+    Uint8List? pendingAttachmentBytes,
+    String? pendingAttachmentFileName,
+    String? attachmentUrl,
+    String? attachmentPath,
+    String? clientRequestId,
+    bool queueIfOffline = true,
+  }) async {
+    return SupportActionResult(ok: true, ticket: _tickets.first);
+  }
+
+  @override
+  List<SupportOutboxItem> readOutbox({String? filterUserId}) => outbox;
+
+  @override
+  Future<SupportActionResult> retryOutboxItem(SupportOutboxItem item) async {
+    outbox.removeWhere((e) => e.localId == item.localId);
+    return const SupportActionResult(ok: true);
+  }
+
+  @override
+  Future<bool> assignTicket({
+    required String ticketId,
+    required String assigneeUid,
+  }) async =>
+      true;
+
+  @override
+  Future<bool> updateTicketPriority(
+    String ticketId,
+    TicketPriority priority,
+  ) async =>
+      true;
+
+  @override
+  Stream<List<Map<String, dynamic>>> watchAdminNotifications() =>
+      Stream.value(adminNotifs);
+
+  @override
+  Stream<List<AdminAuditLog>> watchAdminAuditLogs({int limit = 100}) =>
+      Stream.value(auditLogs);
+
+  @override
+  Future<List<AuthorizedAdminSummary>> fetchAuthorizedAdmins() async => const [
+        AuthorizedAdminSummary(
+          uid: 'admin-1',
+          name: 'إدارة ست الكل',
+          email: 'setelkol.support@gmail.com',
+        ),
+      ];
+
+  @override
+  Future<void> markAdminNotificationRead(String notificationId) async {}
+
+  @override
+  Future<void> markAllAdminNotificationsRead(List<String> ids) async {}
+
+  @override
+  Future<List<SupportTicket>> getTickets({
+    String? userId,
+    bool isAdmin = false,
+    int limit = 60,
+  }) async =>
+      _tickets;
 
   @override
   Future<bool> updateTicketStatus(String ticketId, TicketStatus status) async {
@@ -139,6 +289,7 @@ class _FakePromoSvc extends Fake implements PromoService {
 
 Widget _wrapTest(Widget child, {List<Override> overrides = const []}) {
   return ProviderScope(
+    key: UniqueKey(),
     overrides: overrides,
     child: MaterialApp(
       theme: AppTheme.lightTheme,
@@ -405,28 +556,265 @@ void main() {
       await tester.tap(inboxTab);
       await tester.pumpAndSettle();
 
+      final verticalInboxScroll = find.descendant(
+        of: find.byType(ListView),
+        matching: find.byType(Scrollable),
+      ).first;
+
       // Both Customer & Vendor tickets appear in Admin Support Inbox
       await tester.scrollUntilVisible(
         find.text('TKT-C10001 • استفسار عن موعد التوصيل'),
         200,
-        scrollable: find.byType(Scrollable).last,
+        scrollable: verticalInboxScroll,
       );
       expect(find.text('TKT-C10001 • استفسار عن موعد التوصيل'), findsOneWidget);
 
       await tester.scrollUntilVisible(
         find.text('TKT-V20002 • تحديث بيانات المطبخ'),
         200,
-        scrollable: find.byType(Scrollable).last,
+        scrollable: verticalInboxScroll,
       );
       expect(find.text('TKT-V20002 • تحديث بيانات المطبخ'), findsOneWidget);
 
-      // Filter to Vendors only
+      // Filter to Vendors only (scroll ListView back to top so TabBar never overlaps ChoiceChip)
+      await tester.drag(verticalInboxScroll, const Offset(0, 800));
+      await tester.pumpAndSettle();
       final vendorChip = find.text('الطاهيات / البائعين');
       await tester.ensureVisible(vendorChip);
       await tester.tap(vendorChip);
       await tester.pumpAndSettle();
       expect(find.text('TKT-C10001 • استفسار عن موعد التوصيل'), findsNothing);
+      await tester.scrollUntilVisible(
+        find.text('TKT-V20002 • تحديث بيانات المطبخ'),
+        200,
+        scrollable: verticalInboxScroll,
+      );
       expect(find.text('TKT-V20002 • تحديث بيانات المطبخ'), findsOneWidget);
+    });
+
+    test('Extended Priority, SLA Overdue, Outbox serialization & Analytics calculation', () {
+      expect(TicketPriority.fromString('low'), TicketPriority.low);
+      expect(TicketPriority.fromString('medium'), TicketPriority.normal);
+      expect(TicketPriority.fromString('normal'), TicketPriority.normal);
+      expect(TicketPriority.fromString('high'), TicketPriority.high);
+      expect(TicketPriority.fromString('urgent'), TicketPriority.critical);
+      expect(TicketPriority.fromString('critical'), TicketPriority.critical);
+
+      final now = DateTime(2026, 12, 1, 14, 0);
+      final svc = _TestSupportService();
+      final overdueTicket = svc._tickets[1]; // open, overdue due date 2025-01-01
+      final onTrackTicket = svc._tickets[0]; // inProgress, firstResponseAt set
+      final resolvedTicket = SupportTicket(
+        id: overdueTicket.id,
+        ticketNumber: overdueTicket.ticketNumber,
+        userId: overdueTicket.userId,
+        userRole: overdueTicket.userRole,
+        userName: overdueTicket.userName,
+        userEmail: overdueTicket.userEmail,
+        category: overdueTicket.category,
+        subject: overdueTicket.subject,
+        status: TicketStatus.resolved,
+        priority: overdueTicket.priority,
+        firstResponseDueAt: overdueTicket.firstResponseDueAt,
+        resolutionDueAt: overdueTicket.resolutionDueAt,
+        createdAt: overdueTicket.createdAt,
+        updatedAt: overdueTicket.updatedAt,
+      );
+      expect(overdueTicket.isOverdueAt(now), isTrue);
+      expect(resolvedTicket.isOverdueAt(now), isFalse);
+
+      final snap = computeSupportAnalytics([onTrackTicket, overdueTicket], now: now);
+      expect(snap.total, 2);
+      expect(snap.openCount, 1);
+      expect(snap.inProgressCount, 1);
+      expect(snap.criticalCount, 1);
+      expect(snap.highCount, 1);
+      expect(snap.overdueCount, 1);
+      expect(snap.unassignedCount, 1);
+      expect(snap.customerCount, 1);
+      expect(snap.vendorCount, 1);
+      expect(snap.avgFirstResponse, const Duration(minutes: 15));
+
+      final outboxItem = SupportOutboxItem(
+        localId: 'loc-1',
+        clientRequestId: 'req-123',
+        kind: 'create_ticket',
+        userId: 'cust-1',
+        message: 'رسالة محفوظة أثناء انقطاع الإنترنت',
+        subject: 'طلب متأخر',
+        priority: 'high',
+        createdAt: DateTime(2026, 12, 1, 11, 0),
+        lastError: 'network-timeout',
+        retryCount: 2,
+      );
+      final roundTrip = SupportOutboxItem.fromJson(outboxItem.toJson());
+      expect(roundTrip, outboxItem);
+    });
+
+    testWidgets(
+        'OrdersScreen renders Report Issue action and SupportScreen pre-fills order ID & shows Priority/Offline queue',
+        (tester) async {
+      final svc = _TestSupportService();
+      final sampleOrder = OrderModel(
+        id: 'ORD-777',
+        orderNumber: 'ORD-777',
+        customerId: 'cust-1',
+        vendorId: 'vendor-1',
+        vendorName: 'مطبخ أم أحمد',
+        subtotal: 180,
+        deliveryFee: 20,
+        totalAmount: 200,
+        status: 'completed',
+        paymentMethod: 'cash',
+        paymentStatus: 'paid',
+        items: const [],
+        createdAt: DateTime(2026, 12, 1, 12, 0),
+      );
+
+      await tester.pumpWidget(
+        _wrapTest(
+          const OrdersScreen(),
+          overrides: [
+            customerOrdersProvider.overrideWith((ref) => Stream.value([sampleOrder])),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('شكوى / دعم'), findsOneWidget);
+
+      final outboxItem = SupportOutboxItem(
+        localId: 'loc-1',
+        clientRequestId: 'req-offline-1',
+        kind: 'create_ticket',
+        userId: 'cust-1',
+        subject: 'شكوى محفوظة أوفلاين',
+        message: 'بانتظار عودة الاتصال',
+        createdAt: DateTime(2026, 12, 1, 12, 45),
+        lastError: 'offline',
+      );
+      final custProfile = UserProfile(
+        id: 'cust-1',
+        name: 'سارة محمود',
+        email: 'sara@example.com',
+        role: UserRole.customer,
+        createdAt: DateTime(2026),
+        updatedAt: DateTime(2026),
+      );
+
+      await tester.pumpWidget(
+        _wrapTest(
+          const SupportScreen(
+            initialOrderId: 'ORD-777',
+            initialCategory: SupportCategory.orderIssue,
+          ),
+          overrides: [
+            currentProfileProvider.overrideWith((ref) => custProfile),
+            supportServiceProvider.overrideWithValue(svc),
+            mySupportTicketsProvider.overrideWith((ref) => Stream.value(svc._tickets)),
+            mySupportOutboxProvider.overrideWith((ref) => [outboxItem]),
+            firebaseOnlineProvider.overrideWith((ref) => Stream.value(false)),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Pre-filled order ID and priority chips + offline retry queue visible
+      expect(find.text('#ORD-777'), findsWidgets);
+      for (final p in TicketPriority.values) {
+        expect(find.widgetWithText(ChoiceChip, p.label(true)), findsOneWidget);
+      }
+      expect(find.textContaining('عناصر بانتظار إعادة الإرسال'), findsOneWidget);
+      expect(find.text('شكوى محفوظة أوفلاين'), findsOneWidget);
+      expect(find.text('إعادة المحاولة'), findsOneWidget);
+    });
+
+    testWidgets(
+        'Admin Support Inbox shows Analytics/SLA metrics, Overdue badge, Audit Logs sheet & Notification bell',
+        (tester) async {
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final svc = _TestSupportService();
+      final demo = DemoDataService.instance;
+      final adminProfile = UserProfile(
+        id: 'admin-1',
+        name: 'إدارة ست الكل',
+        email: 'setelkol.support@gmail.com',
+        role: UserRole.admin,
+        createdAt: DateTime(2026),
+        updatedAt: DateTime(2026),
+      );
+
+      await tester.pumpWidget(
+        _wrapTest(
+          const AdminDashboardScreen(),
+          overrides: [
+            currentProfileProvider.overrideWith((ref) => adminProfile),
+            appSettingsProvider.overrideWith(
+                (ref) => Stream.value(AppSettingsService.defaultSettings)),
+            adminUsersProvider.overrideWith((ref) => Stream.value(const [])),
+            adminVendorsProvider.overrideWith((ref) => Stream.value(demo.vendors)),
+            adminProductsProvider.overrideWith((ref) => Stream.value(demo.rawProducts)),
+            adminCategoriesProvider.overrideWith((ref) => Stream.value(demo.categories)),
+            adminOrdersProvider.overrideWith((ref) => Stream.value(demo.customerOrders)),
+            promoServiceProvider.overrideWithValue(_FakePromoSvc()),
+            adminPromosProvider.overrideWith((ref) async => const []),
+            adminBannersProvider.overrideWith((ref) => Stream.value(const [])),
+            supportServiceProvider.overrideWithValue(svc),
+            adminTicketsProvider.overrideWith((ref) => Stream.value(svc._tickets)),
+            adminNotificationsProvider
+                .overrideWith((ref) => Stream.value(svc.adminNotifs)),
+            adminAuditLogsProvider
+                .overrideWith((ref) => Stream.value(svc.auditLogs)),
+            authorizedAdminsProvider
+                .overrideWith((ref) => svc.fetchAuthorizedAdmins()),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // AppBar notification bell present
+      expect(find.byIcon(Icons.notifications_outlined), findsOneWidget);
+
+      // Switch to Support Inbox tab
+      final inboxTab = find.text('صندوق الدعم');
+      await tester.ensureVisible(inboxTab);
+      await tester.tap(inboxTab);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('مؤشرات الأداء والتشغيل (SLA & Analytics)'),
+        findsOneWidget,
+      );
+
+      final verticalInboxScroll = find.descendant(
+        of: find.byType(ListView),
+        matching: find.byType(Scrollable),
+      ).first;
+      await tester.scrollUntilVisible(
+        find.text('متأخرة SLA'),
+        200,
+        scrollable: verticalInboxScroll,
+      );
+      expect(find.text('متأخرة SLA'), findsOneWidget);
+
+      // Scroll back to header and open Immutable Audit Logs bottom sheet
+      await tester.scrollUntilVisible(
+        find.byIcon(Icons.history_edu_rounded),
+        -200,
+        scrollable: verticalInboxScroll,
+      );
+      await tester.tap(find.byIcon(Icons.history_edu_rounded));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('سجل تدقيق الإدارة (غير قابل للتعديل)'),
+        findsOneWidget,
+      );
+      expect(find.text('ticket_assign'), findsOneWidget);
     });
   });
 }

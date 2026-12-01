@@ -386,7 +386,36 @@ class _OrderTrackingScreenState extends ConsumerState<OrderTrackingScreen> {
                     label: context.tr('تقييم الوجبات والمطبخ ⭐', 'Rate This Order ⭐'),
                     onPressed: () => context.push('/rate/${order.id}'),
                   ),
+                  const SizedBox(height: 10),
                 ],
+                OutlinedButton.icon(
+                  onPressed: () {
+                    final uri = Uri(
+                      path: RouteNames.support,
+                      queryParameters: {
+                        'orderId': order.id,
+                        'category': 'order_issue',
+                      },
+                    ).toString();
+                    context.push(uri);
+                  },
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.primary,
+                    side: BorderSide(
+                        color: AppColors.primary.withValues(alpha: 0.45)),
+                    minimumSize: const Size(double.infinity, 46),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  icon: const Icon(Icons.support_agent_outlined, size: 18),
+                  label: Text(
+                    context.tr(
+                      'الإبلاغ عن مشكلة أو شكوى لهذا الطلب',
+                      'Report an Issue with This Order',
+                    ),
+                  ),
+                ),
                 const SizedBox(height: 16),
               ],
             ),

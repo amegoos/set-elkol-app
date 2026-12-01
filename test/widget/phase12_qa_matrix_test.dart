@@ -462,8 +462,11 @@ class _FakeSupportService extends Fake implements SupportService {
   final List<SupportTicket> _tickets;
 
   @override
-  Future<List<SupportTicket>> getTickets(
-          {String? userId, bool isAdmin = false}) async =>
+  Future<List<SupportTicket>> getTickets({
+    String? userId,
+    bool isAdmin = false,
+    int limit = 60,
+  }) async =>
       _tickets;
 }
 

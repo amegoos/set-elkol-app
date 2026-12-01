@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../constants/route_names.dart';
 import '../domain/entities/address.dart';
+import '../domain/entities/support_ticket.dart';
 import '../domain/entities/user_profile.dart';
 import '../../features/auth/presentation/providers/auth_provider.dart';
 import '../../features/auth/presentation/screens/access_denied_screen.dart';
@@ -424,12 +425,21 @@ final routerProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(
         path: RouteNames.support,
-        builder: (_, __) => const SupportScreen(),
+        builder: (_, state) {
+          final orderId = state.uri.queryParameters['orderId'];
+          final catRaw = state.uri.queryParameters['category'];
+          return SupportScreen(
+            initialOrderId: orderId,
+            initialCategory:
+                catRaw != null ? SupportCategory.fromString(catRaw) : null,
+          );
+        },
       ),
       GoRoute(
         path: RouteNames.supportTicket,
         builder: (_, state) => TicketConversationScreen(
           ticketId: state.pathParameters['ticketId']!,
+          isAdminView: state.uri.queryParameters['admin'] == '1',
         ),
       ),
       GoRoute(

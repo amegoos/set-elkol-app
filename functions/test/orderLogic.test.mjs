@@ -5,6 +5,15 @@ import {
   resolveProductUnitPrice,
   computePromoDiscount,
 } from "../lib/orderLogic.js";
+import {
+  normalizeTicketPriority,
+  computeSlaDeadlines,
+  computeElapsedMs,
+  validateSupportAttachment,
+  sanitizeClientRequestId,
+  SLA_FIRST_RESPONSE_MS,
+  SLA_RESOLUTION_MS,
+} from "../lib/supportLogic.js";
 
 test("Order state machine enforces valid role transitions", () => {
   assert.equal(isValidOrderStatusTransition("pending", "cancelled", "customer"), true);
@@ -102,4 +111,61 @@ test("Server promo discount handles caps, limits, and expiry", () => {
       ),
     /PROMO_EXPIRED/
   );
+});
+
+test("Support ticket priority normalization, SLA deadlines, attachments, and idempotency", () => {
+  assert.equal(normalizeTicketPriority("low"), "low");
+  assert.equal(normalizeTicketPriority("normal"), "normal");
+  assert.equal(normalizeTicketPriority("medium"), "normal");
+  assert.equal(normalizeTicketPriority("high"), "high");
+  assert.equal(normalizeTicketPriority("critical"), "critical");
+  assert.equal(normalizeTicketPriority("urgent"), "critical");
+  assert.equal(normalizeTicketPriority(undefined), "normal");
+  assert.throws(() => normalizeTicketPriority("extreme"), /INVALID_PRIORITY/);
+
+  const baseMs = Date.parse("2026-12-01T10:00:00.000Z");
+  const critSla = computeSlaDeadlines(baseMs, "critical");
+  assert.equal(
+    Date.parse(critSla.firstResponseDueAt) - baseMs,
+    SLA_FIRST_RESPONSE_MS.critical
+  );
+  assert.equal(
+    Date.parse(critSla.resolutionDueAt) - baseMs,
+    SLA_RESOLUTION_MS.critical
+  );
+
+  assert.equal(
+    computeElapsedMs("2026-12-01T10:00:00.000Z", "2026-12-01T10:05:00.000Z"),
+    300_000
+  );
+
+  const validAtt = validateSupportAttachment(
+    "https://firebasestorage.googleapis.com/v0/b/set-elkol/o/img.png",
+    "support_attachments/user123/shot_1.png",
+    "user123"
+  );
+  assert.equal(validAtt.path, "support_attachments/user123/shot_1.png");
+
+  assert.throws(
+    () =>
+      validateSupportAttachment(
+        "https://firebasestorage.googleapis.com/v0/b/set-elkol/o/img.png",
+        "support_attachments/otherUser/shot_1.png",
+        "user123"
+      ),
+    /FORBIDDEN_ATTACHMENT_OWNER/
+  );
+
+  assert.throws(
+    () =>
+      validateSupportAttachment(
+        "javascript:alert(1)",
+        "support_attachments/user123/shot_1.png",
+        "user123"
+      ),
+    /INVALID_ATTACHMENT_URL/
+  );
+
+  assert.equal(sanitizeClientRequestId("req_abc-123"), "req_abc-123");
+  assert.equal(sanitizeClientRequestId(""), null);
 });

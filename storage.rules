@@ -1,0 +1,23 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /support_attachments/{ownerUid}/{fileName} {
+      allow read: if request.auth != null && (
+        request.auth.uid == ownerUid ||
+        ('admin' in request.auth.token && request.auth.token.admin == true)
+      );
+      allow create, update: if request.auth != null && (
+        request.auth.uid == ownerUid ||
+        ('admin' in request.auth.token && request.auth.token.admin == true)
+      )
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|jpg|png|webp)');
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

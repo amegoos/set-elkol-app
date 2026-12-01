@@ -67,6 +67,7 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen>
           ],
         ),
         actions: [
+          const _AdminNotificationBell(),
           IconButton(
             tooltip: context.tr('المظهر', 'Theme'),
             icon: Icon(context.isDark
@@ -896,7 +897,10 @@ class _AdminSupportInboxTab extends ConsumerStatefulWidget {
 class _AdminSupportInboxTabState extends ConsumerState<_AdminSupportInboxTab> {
   final _searchCtrl = TextEditingController();
   String _roleFilter = 'all'; // 'all' | 'customer' | 'vendor'
-  String _statusFilter = 'all'; // 'all' | 'open' | 'in_progress' | 'resolved'
+  String _statusFilter = 'all'; // 'all' | 'open' | 'in_progress' | 'resolved' | 'closed'
+  String _priorityFilter = 'all'; // 'all' | 'low' | 'normal' | 'high' | 'critical'
+  String _assigneeFilter = 'all'; // 'all' | 'unassigned' | 'mine'
+  bool _overdueOnly = false;
   SupportCategory? _categoryFilter;
 
   @override
@@ -917,16 +921,162 @@ class _AdminSupportInboxTabState extends ConsumerState<_AdminSupportInboxTab> {
     }
   }
 
+  Color _priorityColor(TicketPriority p) {
+    switch (p) {
+      case TicketPriority.low:
+        return Colors.blueGrey;
+      case TicketPriority.normal:
+        return Colors.blue;
+      case TicketPriority.high:
+        return AppColors.warning;
+      case TicketPriority.critical:
+        return AppColors.error;
+    }
+  }
+
   String _formatDate(DateTime dt) {
     final d = dt.toLocal();
     return '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year} • ${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+  }
+
+  Future<void> _openAuditLogsSheet(BuildContext context) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: context.cardBg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (_) => const _AdminAuditLogsSheet(),
+    );
+  }
+
+  Future<void> _openAssignSheet(
+    BuildContext context,
+    SupportTicket ticket,
+  ) async {
+    final supportSvc = ref.read(supportServiceProvider);
+    final isAr = context.isAr;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: context.cardBg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetCtx) => Consumer(
+        builder: (context, innerRef, _) {
+          final adminsAsync = innerRef.watch(authorizedAdminsProvider);
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  context.tr(
+                    'إسناد التذكرة ${ticket.displayCode} لمشرف معتمد',
+                    'Assign ${ticket.displayCode} to Authorized Admin',
+                  ),
+                  style: AppTypography.titleMedium
+                      .copyWith(color: context.textPrimary),
+                ),
+                const SizedBox(height: 10),
+                adminsAsync.when(
+                  loading: () => const Center(
+                    child: Padding(
+                      padding: EdgeInsets.all(16),
+                      child: AppLoadingSpinner(),
+                    ),
+                  ),
+                  error: (e, _) => Text(
+                    e.toString(),
+                    style: const TextStyle(color: AppColors.error),
+                  ),
+                  data: (admins) {
+                    if (admins.isEmpty) {
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        child: Text(
+                          context.tr(
+                            'لا توجد حسابات مشرفين متاحة حالياً.',
+                            'No authorized admins found.',
+                          ),
+                          style: AppTypography.bodySmall
+                              .copyWith(color: context.textSecondary),
+                        ),
+                      );
+                    }
+                    return Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: admins.map((a) {
+                        final isSelected = ticket.assignedAdminId == a.uid;
+                        return ListTile(
+                          leading: Icon(
+                            isSelected
+                                ? Icons.check_circle_rounded
+                                : Icons.admin_panel_settings_outlined,
+                            color: isSelected
+                                ? AppColors.success
+                                : AppColors.primary,
+                          ),
+                          title: Text(a.name),
+                          subtitle: a.email.isNotEmpty ? Text(a.email) : null,
+                          trailing: Text(
+                            isSelected
+                                ? (isAr ? 'مُسند حالياً' : 'Assigned')
+                                : (isAr ? 'إسناد' : 'Assign'),
+                            style: TextStyle(
+                              color: isSelected
+                                  ? AppColors.success
+                                  : AppColors.primary,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          onTap: () async {
+                            Navigator.of(sheetCtx).pop();
+                            final ok = await supportSvc.assignTicket(
+                              ticketId: ticket.id,
+                              assigneeUid: a.uid,
+                            );
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    ok
+                                        ? context.tr(
+                                            'تم إسناد التذكرة إلى ${a.name}',
+                                            'Ticket assigned to ${a.name}',
+                                          )
+                                        : context.tr(
+                                            'تعذر إسناد التذكرة — تأكد من الصلاحية والاتصال',
+                                            'Could not assign ticket',
+                                          ),
+                                  ),
+                                ),
+                              );
+                            }
+                          },
+                        );
+                      }).toList(),
+                    );
+                  },
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final isAr = context.isAr;
     final tickets = ref.watch(adminTicketsProvider).asData?.value ?? const [];
+    final currentLimit = ref.watch(adminTicketsLimitProvider);
+    final currentAdminId = ref.watch(authProvider).profile?.id;
     final supportSvc = ref.read(supportServiceProvider);
+    final analytics = computeSupportAnalytics(tickets);
     final query = _searchCtrl.text.trim().toLowerCase();
 
     final filtered = tickets.where((t) {
@@ -934,16 +1084,31 @@ class _AdminSupportInboxTabState extends ConsumerState<_AdminSupportInboxTab> {
       if (_statusFilter != 'all' && t.status.dbValue != _statusFilter) {
         return false;
       }
+      if (_priorityFilter != 'all' && t.priority.dbValue != _priorityFilter) {
+        return false;
+      }
+      if (_overdueOnly && !t.isOverdue) return false;
+      if (_assigneeFilter == 'unassigned' &&
+          (t.assignedAdminId ?? '').isNotEmpty) {
+        return false;
+      }
+      if (_assigneeFilter == 'mine' &&
+          (currentAdminId == null || t.assignedAdminId != currentAdminId)) {
+        return false;
+      }
       if (_categoryFilter != null && t.category != _categoryFilter) {
         return false;
       }
       if (query.isNotEmpty) {
         final haystack = [
+          t.id,
           t.displayCode,
           t.subject,
           t.userName ?? '',
           t.userEmail ?? '',
           t.orderId ?? '',
+          t.assignedAdminName ?? '',
+          t.assignedAdminEmail ?? '',
           t.lastMessage ?? '',
         ].join(' ').toLowerCase();
         if (!haystack.contains(query)) return false;
@@ -951,13 +1116,12 @@ class _AdminSupportInboxTabState extends ConsumerState<_AdminSupportInboxTab> {
       return true;
     }).toList();
 
-    final unreadCount = tickets.where((t) => t.unreadByAdmin > 0).length;
+    final unreadCount = analytics.unreadForAdminCount;
 
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
         Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             Expanded(
               child: Text(
@@ -974,13 +1138,148 @@ class _AdminSupportInboxTabState extends ConsumerState<_AdminSupportInboxTab> {
             if (unreadCount > 0) ...[
               const SizedBox(width: 8),
               _StatusChip(
-                label: context.tr('$unreadCount غير مقروءة', '$unreadCount Unread'),
+                label:
+                    context.tr('$unreadCount غير مقروءة', '$unreadCount Unread'),
                 color: AppColors.primary,
               ),
             ],
+            const SizedBox(width: 6),
+            IconButton(
+              tooltip: context.tr(
+                'سجل التدقيق غير القابل للتعديل',
+                'Immutable Audit Logs',
+              ),
+              icon: const Icon(Icons.history_edu_rounded,
+                  color: AppColors.primary),
+              onPressed: () => _openAuditLogsSheet(context),
+            ),
           ],
         ),
         const SizedBox(height: 10),
+
+        // ── Support Analytics & Operational Metrics ──────────────────────────
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: context.cardBg,
+            borderRadius: AppRadius.card,
+            border: Border.all(
+              color: analytics.overdueCount > 0
+                  ? AppColors.error.withValues(alpha: 0.45)
+                  : context.borderCol,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.analytics_outlined,
+                      size: 18, color: AppColors.primary),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      context.tr(
+                        'مؤشرات الأداء والتشغيل (SLA & Analytics)',
+                        'Support Analytics & SLA Metrics',
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTypography.labelLarge
+                          .copyWith(color: context.textPrimary),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  _StatusChip(
+                    label: context.tr(
+                      'مفتوحة: ${analytics.openCount}',
+                      'Open: ${analytics.openCount}',
+                    ),
+                    color: AppColors.warning,
+                  ),
+                  _StatusChip(
+                    label: context.tr(
+                      'قيد المعالجة: ${analytics.inProgressCount}',
+                      'In Progress: ${analytics.inProgressCount}',
+                    ),
+                    color: Colors.blue,
+                  ),
+                  _StatusChip(
+                    label: context.tr(
+                      'تم الحل: ${analytics.resolvedCount}',
+                      'Resolved: ${analytics.resolvedCount}',
+                    ),
+                    color: AppColors.success,
+                  ),
+                  _StatusChip(
+                    label: context.tr(
+                      'متأخرة SLA: ${analytics.overdueCount}',
+                      'Overdue: ${analytics.overdueCount}',
+                    ),
+                    color: analytics.overdueCount > 0
+                        ? AppColors.error
+                        : Colors.blueGrey,
+                  ),
+                  _StatusChip(
+                    label: context.tr(
+                      'حرجة/عالية: ${analytics.criticalCount + analytics.highCount}',
+                      'Critical/High: ${analytics.criticalCount + analytics.highCount}',
+                    ),
+                    color: (analytics.criticalCount + analytics.highCount) > 0
+                        ? AppColors.error
+                        : Colors.blueGrey,
+                  ),
+                  _StatusChip(
+                    label: context.tr(
+                      'غير مسندة: ${analytics.unassignedCount}',
+                      'Unassigned: ${analytics.unassignedCount}',
+                    ),
+                    color: Colors.deepPurple,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 12,
+                runSpacing: 4,
+                children: [
+                  Text(
+                    context.tr(
+                      'متوسط أول رد: ${SupportTicket.formatDuration(analytics.avgFirstResponse, isAr: true)}',
+                      'Avg 1st Response: ${SupportTicket.formatDuration(analytics.avgFirstResponse, isAr: false)}',
+                    ),
+                    style: AppTypography.labelSmall
+                        .copyWith(color: context.textSecondary),
+                  ),
+                  Text(
+                    context.tr(
+                      'متوسط الحل: ${SupportTicket.formatDuration(analytics.avgResolution, isAr: true)}',
+                      'Avg Resolution: ${SupportTicket.formatDuration(analytics.avgResolution, isAr: false)}',
+                    ),
+                    style: AppTypography.labelSmall
+                        .copyWith(color: context.textSecondary),
+                  ),
+                  Text(
+                    context.tr(
+                      'عملاء: ${analytics.customerCount} • طاهيات: ${analytics.vendorCount}',
+                      'Customers: ${analytics.customerCount} • Vendors: ${analytics.vendorCount}',
+                    ),
+                    style: AppTypography.labelSmall
+                        .copyWith(color: context.textMuted),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+
         TextField(
           controller: _searchCtrl,
           onChanged: (_) => setState(() {}),
@@ -997,8 +1296,8 @@ class _AdminSupportInboxTabState extends ConsumerState<_AdminSupportInboxTab> {
                   )
                 : null,
             hintText: context.tr(
-              'بحث برقم التذكرة، الاسم، البريد، الموضوع أو رقم الطلب...',
-              'Search ticket #, name, email, subject or order ID...',
+              'بحث برقم التذكرة، الاسم، البريد، الموضوع، المشرف أو رقم الطلب...',
+              'Search ticket #, ID, name, email, assignee or order ID...',
             ),
             isDense: true,
             filled: true,
@@ -1044,6 +1343,7 @@ class _AdminSupportInboxTabState extends ConsumerState<_AdminSupportInboxTab> {
                 ('open', context.tr('مفتوحة', 'Open')),
                 ('in_progress', context.tr('قيد المعالجة', 'In Progress')),
                 ('resolved', context.tr('تم الحل', 'Resolved')),
+                ('closed', context.tr('مغلقة', 'Closed')),
               ])
                 Padding(
                   padding: const EdgeInsetsDirectional.only(end: 6),
@@ -1051,6 +1351,72 @@ class _AdminSupportInboxTabState extends ConsumerState<_AdminSupportInboxTab> {
                     label: Text(opt.$2),
                     selected: _statusFilter == opt.$1,
                     onSelected: (_) => setState(() => _statusFilter = opt.$1),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 6),
+
+        // Filter: Priority
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              for (final opt in [
+                ('all', context.tr('كل الأولويات', 'All Priority')),
+                ('critical', TicketPriority.critical.label(isAr)),
+                ('high', TicketPriority.high.label(isAr)),
+                ('normal', TicketPriority.normal.label(isAr)),
+                ('low', TicketPriority.low.label(isAr)),
+              ])
+                Padding(
+                  padding: const EdgeInsetsDirectional.only(end: 6),
+                  child: ChoiceChip(
+                    label: Text(opt.$2),
+                    selected: _priorityFilter == opt.$1,
+                    onSelected: (_) => setState(() => _priorityFilter = opt.$1),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 6),
+
+        // Filter: SLA Overdue & Assignee
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              Padding(
+                padding: const EdgeInsetsDirectional.only(end: 6),
+                child: FilterChip(
+                  avatar: Icon(
+                    Icons.warning_amber_rounded,
+                    size: 16,
+                    color: _overdueOnly ? Colors.white : AppColors.error,
+                  ),
+                  label: Text(context.tr('متأخرة SLA فقط', 'Overdue Only')),
+                  selected: _overdueOnly,
+                  selectedColor: AppColors.error,
+                  labelStyle: TextStyle(
+                    color: _overdueOnly ? Colors.white : context.textPrimary,
+                  ),
+                  onSelected: (v) => setState(() => _overdueOnly = v),
+                ),
+              ),
+              for (final opt in [
+                ('all', context.tr('الكل إسناداً', 'All Assignees')),
+                ('unassigned', context.tr('غير مسندة', 'Unassigned')),
+                ('mine', context.tr('مسندة لي', 'Assigned to Me')),
+              ])
+                Padding(
+                  padding: const EdgeInsetsDirectional.only(end: 6),
+                  child: ChoiceChip(
+                    label: Text(opt.$2),
+                    selected: _assigneeFilter == opt.$1,
+                    onSelected: (_) =>
+                        setState(() => _assigneeFilter = opt.$1),
                   ),
                 ),
             ],
@@ -1099,6 +1465,7 @@ class _AdminSupportInboxTabState extends ConsumerState<_AdminSupportInboxTab> {
         else
           ...filtered.map((t) {
             final sColor = _statusColor(t.status);
+            final pColor = _priorityColor(t.priority);
             final isVendor = t.userRole == 'vendor';
             return InkWell(
               onTap: () => Navigator.of(context).push(
@@ -1117,10 +1484,12 @@ class _AdminSupportInboxTabState extends ConsumerState<_AdminSupportInboxTab> {
                   color: context.cardBg,
                   borderRadius: AppRadius.card,
                   border: Border.all(
-                    color: t.unreadByAdmin > 0
-                        ? AppColors.primary
-                        : context.borderCol,
-                    width: t.unreadByAdmin > 0 ? 1.5 : 1,
+                    color: t.isOverdue
+                        ? AppColors.error
+                        : (t.unreadByAdmin > 0
+                            ? AppColors.primary
+                            : context.borderCol),
+                    width: (t.isOverdue || t.unreadByAdmin > 0) ? 1.5 : 1,
                   ),
                 ),
                 child: Column(
@@ -1152,6 +1521,15 @@ class _AdminSupportInboxTabState extends ConsumerState<_AdminSupportInboxTab> {
                       runSpacing: 4,
                       children: [
                         _StatusChip(
+                          label: t.priority.label(isAr),
+                          color: pColor,
+                        ),
+                        if (t.isOverdue)
+                          _StatusChip(
+                            label: context.tr('متأخرة SLA', 'Overdue SLA'),
+                            color: AppColors.error,
+                          ),
+                        _StatusChip(
                           label: isVendor
                               ? context.tr('طاهية / بائعة', 'Vendor')
                               : context.tr('عميل', 'Customer'),
@@ -1166,6 +1544,25 @@ class _AdminSupportInboxTabState extends ConsumerState<_AdminSupportInboxTab> {
                             label: '#${t.orderId}',
                             color: Colors.teal,
                           ),
+                        if (t.attachmentCount > 0)
+                          _StatusChip(
+                            label: context.tr(
+                              '${t.attachmentCount} مرفق',
+                              '${t.attachmentCount} files',
+                            ),
+                            color: Colors.deepOrange,
+                          ),
+                        _StatusChip(
+                          label: (t.assignedAdminName ?? '').isNotEmpty
+                              ? context.tr(
+                                  'مسندة: ${t.assignedAdminName}',
+                                  'Assigned: ${t.assignedAdminName}',
+                                )
+                              : context.tr('غير مسندة', 'Unassigned'),
+                          color: (t.assignedAdminName ?? '').isNotEmpty
+                              ? Colors.deepPurple
+                              : Colors.grey,
+                        ),
                         if (t.unreadByAdmin > 0)
                           _StatusChip(
                             label: context.tr(
@@ -1179,6 +1576,8 @@ class _AdminSupportInboxTabState extends ConsumerState<_AdminSupportInboxTab> {
                     const SizedBox(height: 6),
                     Text(
                       '${t.userName ?? 'مستخدم'}${t.userEmail != null && t.userEmail!.isNotEmpty ? ' • ${t.userEmail}' : ''}',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                       style: AppTypography.bodySmall.copyWith(
                         color: context.textPrimary,
                         fontWeight: FontWeight.w600,
@@ -1195,10 +1594,34 @@ class _AdminSupportInboxTabState extends ConsumerState<_AdminSupportInboxTab> {
                       ),
                     ],
                     const SizedBox(height: 6),
-                    Text(
-                      _formatDate(t.createdAt),
-                      style: AppTypography.labelSmall
-                          .copyWith(color: context.textMuted),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 2,
+                      children: [
+                        Text(
+                          _formatDate(t.createdAt),
+                          style: AppTypography.labelSmall
+                              .copyWith(color: context.textMuted),
+                        ),
+                        if (t.firstResponseDuration != null)
+                          Text(
+                            context.tr(
+                              'أول رد: ${SupportTicket.formatDuration(t.firstResponseDuration, isAr: true)}',
+                              '1st Resp: ${SupportTicket.formatDuration(t.firstResponseDuration, isAr: false)}',
+                            ),
+                            style: AppTypography.labelSmall
+                                .copyWith(color: Colors.blue),
+                          ),
+                        if (t.resolutionDuration != null)
+                          Text(
+                            context.tr(
+                              'زمن الحل: ${SupportTicket.formatDuration(t.resolutionDuration, isAr: true)}',
+                              'Resolved: ${SupportTicket.formatDuration(t.resolutionDuration, isAr: false)}',
+                            ),
+                            style: AppTypography.labelSmall
+                                .copyWith(color: AppColors.success),
+                          ),
+                      ],
                     ),
                     const SizedBox(height: 10),
                     Wrap(
@@ -1223,6 +1646,17 @@ class _AdminSupportInboxTabState extends ConsumerState<_AdminSupportInboxTab> {
                                 horizontal: 12, vertical: 6),
                           ),
                         ),
+                        OutlinedButton.icon(
+                          onPressed: () => _openAssignSheet(context, t),
+                          icon: const Icon(Icons.person_add_alt_1_outlined,
+                              size: 15),
+                          label: Text(context.tr('إسناد', 'Assign')),
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: Size.zero,
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 6),
+                          ),
+                        ),
                         if (t.status == TicketStatus.open)
                           OutlinedButton(
                             onPressed: () => supportSvc.updateTicketStatus(
@@ -1235,7 +1669,8 @@ class _AdminSupportInboxTabState extends ConsumerState<_AdminSupportInboxTab> {
                             child: Text(
                                 context.tr('قيد المعالجة', 'In Progress')),
                           ),
-                        if (t.status != TicketStatus.resolved)
+                        if (t.status != TicketStatus.resolved &&
+                            t.status != TicketStatus.closed)
                           OutlinedButton(
                             onPressed: () => supportSvc.updateTicketStatus(
                                 t.id, TicketStatus.resolved),
@@ -1254,6 +1689,25 @@ class _AdminSupportInboxTabState extends ConsumerState<_AdminSupportInboxTab> {
               ),
             );
           }),
+
+        if (tickets.length >= currentLimit) ...[
+          const SizedBox(height: 8),
+          Center(
+            child: OutlinedButton.icon(
+              onPressed: () {
+                ref.read(adminTicketsLimitProvider.notifier).state =
+                    currentLimit + 40;
+              },
+              icon: const Icon(Icons.expand_more_rounded),
+              label: Text(
+                context.tr(
+                  'تحميل تذاكر أقدم ($currentLimit+)',
+                  'Load Older Tickets ($currentLimit+)',
+                ),
+              ),
+            ),
+          ),
+        ],
       ],
     );
   }
@@ -1710,6 +2164,282 @@ class _StatusChip extends StatelessWidget {
         label,
         style: AppTypography.labelSmall
             .copyWith(color: color, fontWeight: FontWeight.bold),
+      ),
+    );
+  }
+}
+
+class _AdminNotificationBell extends ConsumerWidget {
+  const _AdminNotificationBell();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final notifs =
+        ref.watch(adminNotificationsProvider).asData?.value ?? const [];
+    final unread = notifs.where((n) => n['is_read'] != true).length;
+
+    return IconButton(
+      tooltip: context.tr('إشعارات الإدارة', 'Admin Notifications'),
+      icon: Badge.count(
+        count: unread,
+        isLabelVisible: unread > 0,
+        child: const Icon(Icons.notifications_outlined),
+      ),
+      onPressed: () {
+        showModalBottomSheet<void>(
+          context: context,
+          isScrollControlled: true,
+          backgroundColor: context.cardBg,
+          shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+          ),
+          builder: (_) => const _AdminNotificationsSheet(),
+        );
+      },
+    );
+  }
+}
+
+class _AdminNotificationsSheet extends ConsumerWidget {
+  const _AdminNotificationsSheet();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final notifs =
+        ref.watch(adminNotificationsProvider).asData?.value ?? const [];
+    final unreadIds = notifs
+        .where((n) => n['is_read'] != true && n['id'] != null)
+        .map((n) => n['id'].toString())
+        .toList();
+    final supportSvc = ref.read(supportServiceProvider);
+
+    return DraggableScrollableSheet(
+      initialChildSize: 0.65,
+      minChildSize: 0.4,
+      maxChildSize: 0.9,
+      expand: false,
+      builder: (_, scrollCtrl) => Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+            child: Row(
+              children: [
+                const Icon(Icons.notifications_active_outlined,
+                    color: AppColors.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    context.tr(
+                      'إشعارات الإدارة الفورية (${notifs.length})',
+                      'Admin Real-Time Alerts (${notifs.length})',
+                    ),
+                    style: AppTypography.titleMedium
+                        .copyWith(color: context.textPrimary),
+                  ),
+                ),
+                if (unreadIds.isNotEmpty)
+                  TextButton(
+                    onPressed: () =>
+                        supportSvc.markAllAdminNotificationsRead(unreadIds),
+                    child: Text(context.tr('قراءة الكل', 'Mark All')),
+                  ),
+              ],
+            ),
+          ),
+          const Divider(height: 1),
+          Expanded(
+            child: notifs.isEmpty
+                ? AppEmptyWidget(
+                    message: context.tr(
+                      'لا توجد إشعارات جديدة حالياً',
+                      'No admin notifications right now',
+                    ),
+                    icon: Icons.notifications_none_rounded,
+                  )
+                : ListView.separated(
+                    controller: scrollCtrl,
+                    padding: const EdgeInsets.all(14),
+                    itemCount: notifs.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 8),
+                    itemBuilder: (_, i) {
+                      final n = notifs[i];
+                      final isRead = n['is_read'] == true;
+                      final ticketId = n['ticket_id']?.toString();
+                      final id = n['id']?.toString() ?? '';
+                      return ListTile(
+                        tileColor: isRead
+                            ? context.scaffoldBg
+                            : AppColors.primary.withValues(alpha: 0.08),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: AppRadius.card,
+                          side: BorderSide(color: context.borderCol),
+                        ),
+                        leading: Icon(
+                          isRead
+                              ? Icons.mark_email_read_outlined
+                              : Icons.fiber_manual_record,
+                          size: isRead ? 20 : 14,
+                          color:
+                              isRead ? context.textMuted : AppColors.primary,
+                        ),
+                        title: Text(
+                          n['title']?.toString() ?? '',
+                          style: AppTypography.titleSmall.copyWith(
+                            color: context.textPrimary,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        subtitle: Text(
+                          n['body']?.toString() ?? '',
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTypography.bodySmall
+                              .copyWith(color: context.textSecondary),
+                        ),
+                        onTap: () async {
+                          if (id.isNotEmpty && !isRead) {
+                            await supportSvc.markAdminNotificationRead(id);
+                          }
+                          if (context.mounted &&
+                              ticketId != null &&
+                              ticketId.isNotEmpty) {
+                            Navigator.of(context).pop();
+                            Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) => TicketConversationScreen(
+                                  ticketId: ticketId,
+                                  isAdminView: true,
+                                ),
+                              ),
+                            );
+                          }
+                        },
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AdminAuditLogsSheet extends ConsumerWidget {
+  const _AdminAuditLogsSheet();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final logsAsync = ref.watch(adminAuditLogsProvider);
+
+    return DraggableScrollableSheet(
+      initialChildSize: 0.72,
+      minChildSize: 0.45,
+      maxChildSize: 0.92,
+      expand: false,
+      builder: (_, scrollCtrl) => Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+            child: Row(
+              children: [
+                const Icon(Icons.history_edu_rounded,
+                    color: AppColors.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    context.tr(
+                      'سجل تدقيق الإدارة (غير قابل للتعديل)',
+                      'Immutable Admin Audit Logs',
+                    ),
+                    style: AppTypography.titleMedium
+                        .copyWith(color: context.textPrimary),
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close),
+                  onPressed: () => Navigator.of(context).pop(),
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1),
+          Expanded(
+            child: logsAsync.when(
+              loading: () => const Center(child: AppLoadingSpinner()),
+              error: (e, _) => Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Text(e.toString()),
+                ),
+              ),
+              data: (logs) {
+                if (logs.isEmpty) {
+                  return AppEmptyWidget(
+                    message: context.tr(
+                      'لا توجد سجلات تدقيق مسجلة بعد',
+                      'No audit log entries recorded yet',
+                    ),
+                    icon: Icons.fact_check_outlined,
+                  );
+                }
+                return ListView.separated(
+                  controller: scrollCtrl,
+                  padding: const EdgeInsets.all(14),
+                  itemCount: logs.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 8),
+                  itemBuilder: (_, i) {
+                    final log = logs[i];
+                    final t = log.timestamp.toLocal();
+                    final ts =
+                        '${t.day.toString().padLeft(2, '0')}/${t.month.toString().padLeft(2, '0')} ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+                    return Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: context.scaffoldBg,
+                        borderRadius: AppRadius.card,
+                        border: Border.all(color: context.borderCol),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              _StatusChip(
+                                label: log.action,
+                                color: AppColors.primary,
+                              ),
+                              const Spacer(),
+                              Text(
+                                ts,
+                                style: AppTypography.labelSmall
+                                    .copyWith(color: context.textMuted),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          if (log.summary.isNotEmpty)
+                            Text(
+                              log.summary,
+                              style: AppTypography.bodySmall.copyWith(
+                                color: context.textPrimary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          const SizedBox(height: 4),
+                          Text(
+                            '${log.actorEmail ?? log.actorUid} • ${log.targetType}:${log.targetId}',
+                            style: AppTypography.labelSmall
+                                .copyWith(color: context.textSecondary),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+        ],
       ),
     );
   }

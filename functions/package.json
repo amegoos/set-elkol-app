@@ -5,9 +5,9 @@
   "scripts": {
     "lint": "tsc --noEmit",
     "build": "tsc",
-    "serve": "npm run build && npx firebase-tools emulators:start --only functions,database,auth",
+    "serve": "npm run build && npx firebase-tools emulators:start --only functions,database,auth,storage",
     "test:unit": "node --test test/orderLogic.test.mjs",
-    "test:emulator": "npx -y firebase-tools@13.35.1 emulators:exec --only auth,database,functions \"node --test test/emulator_security.test.mjs\""
+    "test:emulator": "npx -y firebase-tools@13.35.1 emulators:exec --only auth,database,functions,storage \"node --test test/emulator_security.test.mjs\""
   },
   "engines": {
     "node": "22"

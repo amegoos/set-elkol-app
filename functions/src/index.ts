@@ -11,6 +11,13 @@ import {
   isValidOrderStatusTransition,
   resolveProductUnitPrice,
 } from "./orderLogic";
+import {
+  computeElapsedMs,
+  computeSlaDeadlines,
+  normalizeTicketPriority,
+  sanitizeClientRequestId,
+  validateSupportAttachment,
+} from "./supportLogic";
 
 if (!admin.apps.length) {
   admin.initializeApp({
@@ -23,13 +30,89 @@ const db = admin.database();
 
 async function isAdminUser(
   uid: string,
-  token?: Record<string, unknown>
+  token?: Record<string, unknown>,
+  checkAuthRecord = false
 ): Promise<boolean> {
   if (token && token.admin === true) {
     return true;
   }
   const snap = await db.ref(`admins/${uid}`).get();
-  return snap.exists() && snap.val() === true;
+  if (snap.exists() && snap.val() === true) {
+    return true;
+  }
+  if (checkAuthRecord) {
+    try {
+      const rec = await admin.auth().getUser(uid);
+      return rec.customClaims?.admin === true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+async function writeAdminAuditLog(params: {
+  actorUid: string;
+  actorToken?: Record<string, unknown>;
+  action: string;
+  targetType: string;
+  targetId: string;
+  summary: string;
+  before?: unknown;
+  after?: unknown;
+  nowIso?: string;
+}): Promise<void> {
+  const ts = params.nowIso ?? new Date().toISOString();
+  const profileSnap = await db.ref(`profiles/${params.actorUid}`).get();
+  const profile = (profileSnap.val() ?? {}) as Record<string, unknown>;
+  const token = params.actorToken ?? {};
+  const actorEmail = String(
+    profile.email ?? token.email ?? ""
+  ).trim();
+  const actorName = String(
+    profile.full_name ?? token.name ?? "إدارة ست الكل"
+  ).trim();
+
+  const ref = db.ref("admin_audit_logs").push();
+  await ref.set({
+    id: ref.key,
+    action: params.action,
+    actor_uid: params.actorUid,
+    actor_email: actorEmail,
+    actor_name: actorName,
+    target_type: params.targetType,
+    target_id: params.targetId,
+    summary: params.summary,
+    before: params.before ?? null,
+    after: params.after ?? null,
+    timestamp: ts,
+  });
+}
+
+async function pushAdminNotification(params: {
+  ticketId: string;
+  ticketNumber?: string;
+  targetAdminUid?: string | null;
+  title: string;
+  body: string;
+  type: string;
+  priority?: string;
+  nowIso?: string;
+}): Promise<void> {
+  const ts = params.nowIso ?? new Date().toISOString();
+  const ref = db.ref("admin_notifications").push();
+  await ref.set({
+    id: ref.key,
+    ticket_id: params.ticketId,
+    ticket_number: params.ticketNumber ?? null,
+    target_admin_uid: params.targetAdminUid ?? null,
+    title: params.title,
+    body: params.body,
+    type: params.type,
+    priority: params.priority ?? "normal",
+    is_read: false,
+    created_at: ts,
+  });
 }
 
 function normalizePromoRecord(id: string, raw: Record<string, unknown>): PromoRecord {
@@ -606,6 +689,21 @@ export const adminManageVendor = onCall(async (request) => {
     created_at: nowIso,
   });
 
+  await writeAdminAuditLog({
+    actorUid: request.auth.uid,
+    actorToken: request.auth.token as Record<string, unknown>,
+    action: `vendor_${action}`,
+    targetType: "vendor",
+    targetId: vendorId,
+    summary: `Vendor ${vendorId} ${action}`,
+    before: {
+      is_verified: snap.child("is_verified").val() ?? null,
+      is_active: snap.child("is_active").val() ?? null,
+    },
+    after: patch,
+    nowIso,
+  });
+
   return { ok: true, vendor_id: vendorId, action };
 });
 
@@ -641,6 +739,16 @@ export const adminManageUser = onCall(async (request) => {
     } catch {
       // Target user might exist in RTDB only in dev/test fixtures
     }
+    await writeAdminAuditLog({
+      actorUid: request.auth.uid,
+      actorToken: request.auth.token as Record<string, unknown>,
+      action: suspended ? "user_suspend" : "user_unsuspend",
+      targetType: "user",
+      targetId: targetUid,
+      summary: `User ${targetUid} ${suspended ? "suspended" : "unsuspended"}`,
+      after: { is_suspended: suspended },
+      nowIso,
+    });
     return { ok: true, user_id: targetUid, is_suspended: suspended };
   }
 
@@ -669,6 +777,17 @@ export const adminManageUser = onCall(async (request) => {
   } catch {
     // Target user might exist in RTDB only in dev/test fixtures
   }
+
+  await writeAdminAuditLog({
+    actorUid: request.auth.uid,
+    actorToken: request.auth.token as Record<string, unknown>,
+    action: "user_set_role",
+    targetType: "user",
+    targetId: targetUid,
+    summary: `User ${targetUid} role set to ${role}`,
+    after: { role, is_admin: role === "admin" },
+    nowIso,
+  });
 
   return { ok: true, user_id: targetUid, role };
 });
@@ -721,6 +840,18 @@ export const adminVerifyPayment = onCall(async (request) => {
       created_at: nowIso,
     });
   }
+
+  await writeAdminAuditLog({
+    actorUid: request.auth.uid,
+    actorToken: request.auth.token as Record<string, unknown>,
+    action: approved ? "payment_verified" : "payment_rejected",
+    targetType: "order",
+    targetId: orderId,
+    summary: `Order ${orderId} payment ${nextPaymentStatus}`,
+    before: { payment_status: orderSnap.child("payment_status").val() ?? null },
+    after: { payment_status: nextPaymentStatus },
+    nowIso,
+  });
 
   return { ok: true, order_id: orderId, payment_status: nextPaymentStatus };
 });
@@ -821,6 +952,8 @@ export const verifyAdminSession = onCall(async (request) => {
 
 /**
  * Creates a persistent Customer or Vendor support ticket + initial conversation message.
+ * Supports 4-level priority, SLA deadlines, Storage attachment validation,
+ * idempotency (`client_request_id`), and real-time Admin inbox notifications.
  */
 export const createSupportTicket = onCall(async (request) => {
   if (!request.auth) {
@@ -834,14 +967,56 @@ export const createSupportTicket = onCall(async (request) => {
   }
 
   const data = (request.data ?? {}) as Record<string, unknown>;
+  let clientRequestId: string | null = null;
+  let priority;
+  let attachment;
+  try {
+    clientRequestId = sanitizeClientRequestId(data.client_request_id);
+    priority = normalizeTicketPriority(data.priority);
+    attachment = validateSupportAttachment(
+      data.attachment_url,
+      data.attachment_path,
+      uid
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Invalid ticket parameters.";
+    if (msg === "FORBIDDEN_ATTACHMENT_OWNER") {
+      throw new HttpsError("permission-denied", "Cannot attach another user's file.");
+    }
+    throw new HttpsError("invalid-argument", msg);
+  }
+
+  // Idempotent duplicate check
+  if (clientRequestId) {
+    const idemSnap = await db
+      .ref(`support_idempotency/${uid}/${clientRequestId}`)
+      .get();
+    if (idemSnap.exists()) {
+      const existingTicketId = String(idemSnap.child("ticket_id").val() ?? "");
+      const existingMsgId = String(idemSnap.child("message_id").val() ?? "");
+      if (existingTicketId) {
+        const [tSnap, mSnap] = await Promise.all([
+          db.ref(`support_tickets/${existingTicketId}`).get(),
+          existingMsgId
+            ? db.ref(`support_messages/${existingTicketId}/${existingMsgId}`).get()
+            : Promise.resolve(null),
+        ]);
+        if (tSnap.exists()) {
+          return {
+            ok: true,
+            duplicate: true,
+            ticket: tSnap.val(),
+            initial_message: mSnap?.val() ?? null,
+          };
+        }
+      }
+    }
+  }
+
   const subject = String(data.subject ?? "").trim();
   const message = String(data.message ?? "").trim();
   const category = String(data.category ?? "general").trim() || "general";
   const orderIdRaw = String(data.order_id ?? "").trim();
-  const priorityRaw = String(data.priority ?? "medium").trim();
-  const priority = ["low", "medium", "high", "urgent"].includes(priorityRaw)
-    ? priorityRaw
-    : "medium";
 
   if (subject.length < 3 || subject.length > 200) {
     throw new HttpsError(
@@ -890,7 +1065,9 @@ export const createSupportTicket = onCall(async (request) => {
   const ticketId = ticketRef.key as string;
   const suffix = ticketId.replace(/[^a-zA-Z0-9]/g, "").slice(-6).toUpperCase();
   const ticketNumber = `TKT-${suffix || Date.now().toString().slice(-6)}`;
-  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const sla = computeSlaDeadlines(nowMs, priority);
 
   const ticketData: Record<string, unknown> = {
     id: ticketId,
@@ -908,33 +1085,61 @@ export const createSupportTicket = onCall(async (request) => {
     last_sender_is_admin: false,
     unread_by_admin: 1,
     unread_by_user: 0,
+    attachment_count: attachment.url ? 1 : 0,
+    last_attachment_url: attachment.url,
+    first_response_due_at: sla.firstResponseDueAt,
+    resolution_due_at: sla.resolutionDueAt,
+    sla_due_at: sla.firstResponseDueAt,
+    client_request_id: clientRequestId,
     created_at: nowIso,
     updated_at: nowIso,
   };
 
   const msgRef = db.ref(`support_messages/${ticketId}`).push();
+  const msgId = msgRef.key as string;
   const msgData: Record<string, unknown> = {
-    id: msgRef.key as string,
+    id: msgId,
     ticket_id: ticketId,
     sender_id: uid,
     sender_name: userName,
     sender_role: verifiedRole,
     message,
     is_from_admin: false,
+    attachment_url: attachment.url,
+    attachment_path: attachment.path,
+    client_request_id: clientRequestId,
     created_at: nowIso,
   };
 
   const updates: Record<string, unknown> = {};
   updates[`support_tickets/${ticketId}`] = ticketData;
-  updates[`support_messages/${ticketId}/${msgRef.key}`] = msgData;
+  updates[`support_messages/${ticketId}/${msgId}`] = msgData;
+  if (clientRequestId) {
+    updates[`support_idempotency/${uid}/${clientRequestId}`] = {
+      ticket_id: ticketId,
+      message_id: msgId,
+      created_at: nowIso,
+    };
+  }
   await db.ref().update(updates);
 
-  return { ok: true, ticket: ticketData, initial_message: msgData };
+  await pushAdminNotification({
+    ticketId,
+    ticketNumber,
+    title: `تذكرة دعم جديدة (${ticketNumber})`,
+    body: `${userName}: ${subject}`,
+    type: "support_new_ticket",
+    priority,
+    nowIso,
+  });
+
+  return { ok: true, duplicate: false, ticket: ticketData, initial_message: msgData };
 });
 
 /**
  * Replies to an existing support ticket as either the ticket owner or a verified Admin.
- * Sends an in-app notification to the ticket owner when Admin replies.
+ * Records SLA first-response/resolution timestamps, delivers real-time Admin & Owner notifications,
+ * enforces Storage attachment ownership & idempotency, and writes Admin audit logs.
  */
 export const replySupportTicket = onCall(async (request) => {
   if (!request.auth) {
@@ -959,6 +1164,40 @@ export const replySupportTicket = onCall(async (request) => {
     );
   }
 
+  let clientRequestId: string | null = null;
+  try {
+    clientRequestId = sanitizeClientRequestId(data.client_request_id);
+  } catch (err) {
+    throw new HttpsError(
+      "invalid-argument",
+      err instanceof Error ? err.message : "Invalid client_request_id."
+    );
+  }
+
+  if (clientRequestId) {
+    const idemSnap = await db
+      .ref(`support_idempotency/${uid}/${clientRequestId}`)
+      .get();
+    if (idemSnap.exists()) {
+      const existingTicketId = String(idemSnap.child("ticket_id").val() ?? "");
+      const existingMsgId = String(idemSnap.child("message_id").val() ?? "");
+      if (existingTicketId === ticketId && existingMsgId) {
+        const [mSnap, tSnap] = await Promise.all([
+          db.ref(`support_messages/${ticketId}/${existingMsgId}`).get(),
+          db.ref(`support_tickets/${ticketId}`).get(),
+        ]);
+        if (mSnap.exists()) {
+          return {
+            ok: true,
+            duplicate: true,
+            message: mSnap.val(),
+            status: tSnap.child("status").val() ?? "open",
+          };
+        }
+      }
+    }
+  }
+
   const ticketRef = db.ref(`support_tickets/${ticketId}`);
   const ticketSnap = await ticketRef.get();
   if (!ticketSnap.exists()) {
@@ -980,6 +1219,21 @@ export const replySupportTicket = onCall(async (request) => {
     );
   }
 
+  let attachment;
+  try {
+    attachment = validateSupportAttachment(
+      data.attachment_url,
+      data.attachment_path,
+      ownerId || uid
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Invalid attachment.";
+    if (msg === "FORBIDDEN_ATTACHMENT_OWNER") {
+      throw new HttpsError("permission-denied", "Cannot attach another user's file.");
+    }
+    throw new HttpsError("invalid-argument", msg);
+  }
+
   const profileSnap = await db.ref(`profiles/${uid}`).get();
   const profile = (profileSnap.val() ?? {}) as Record<string, unknown>;
   const senderRole = adminUser
@@ -994,48 +1248,88 @@ export const replySupportTicket = onCall(async (request) => {
 
   const nowIso = new Date().toISOString();
   const msgRef = db.ref(`support_messages/${ticketId}`).push();
+  const msgId = msgRef.key as string;
   const msgData: Record<string, unknown> = {
-    id: msgRef.key as string,
+    id: msgId,
     ticket_id: ticketId,
     sender_id: uid,
     sender_name: senderName,
     sender_role: senderRole,
     message,
     is_from_admin: adminUser,
+    attachment_url: attachment.url,
+    attachment_path: attachment.path,
+    client_request_id: clientRequestId,
     created_at: nowIso,
   };
 
   let nextStatus = String(ticket.status ?? "open");
   if (adminUser) {
-    if (requestedStatus && ["open", "in_progress", "resolved"].includes(requestedStatus)) {
+    if (
+      requestedStatus &&
+      ["open", "in_progress", "resolved", "closed"].includes(requestedStatus)
+    ) {
       nextStatus = requestedStatus;
     } else if (nextStatus === "open") {
       nextStatus = "in_progress";
     }
-  } else if (nextStatus === "resolved" || nextStatus === "closed") {
-    // Allow owner follow-up while leaving status transition clean unless reopened by admin
   }
 
+  const createdIso = String(ticket.created_at ?? nowIso);
   const ticketPatch: Record<string, unknown> = {
     last_message: message,
     last_sender_is_admin: adminUser,
     updated_at: nowIso,
     status: nextStatus,
   };
+  if (attachment.url) {
+    ticketPatch.attachment_count = Number(ticket.attachment_count ?? 0) + 1;
+    ticketPatch.last_attachment_url = attachment.url;
+  }
+
   if (adminUser) {
-    ticketPatch.assigned_admin_id = uid;
+    if (!ticket.assigned_admin_id) {
+      ticketPatch.assigned_admin_id = uid;
+      ticketPatch.assigned_admin_name = senderName;
+      ticketPatch.assigned_admin_email = String(profile.email ?? token.email ?? "");
+      ticketPatch.assigned_at = nowIso;
+    }
+    ticketPatch.last_admin_reply_at = nowIso;
     ticketPatch.unread_by_admin = 0;
     ticketPatch.unread_by_user = Number(ticket.unread_by_user ?? 0) + 1;
-    if (nextStatus === "resolved") {
+
+    if (!ticket.first_response_at) {
+      ticketPatch.first_response_at = nowIso;
+      ticketPatch.first_response_ms = computeElapsedMs(createdIso, nowIso);
+    }
+    if (nextStatus === "resolved" || nextStatus === "closed") {
       ticketPatch.resolved_at = nowIso;
+      ticketPatch.resolution_time_ms = computeElapsedMs(createdIso, nowIso);
+      ticketPatch.sla_due_at = null;
+    } else {
+      ticketPatch.resolved_at = null;
+      ticketPatch.resolution_time_ms = null;
+      ticketPatch.sla_due_at = ticket.resolution_due_at ?? null;
     }
   } else {
+    ticketPatch.last_user_reply_at = nowIso;
     ticketPatch.unread_by_admin = Number(ticket.unread_by_admin ?? 0) + 1;
     ticketPatch.unread_by_user = 0;
   }
 
-  await msgRef.set(msgData);
-  await ticketRef.update(ticketPatch);
+  const updates: Record<string, unknown> = {};
+  updates[`support_messages/${ticketId}/${msgId}`] = msgData;
+  for (const [k, v] of Object.entries(ticketPatch)) {
+    updates[`support_tickets/${ticketId}/${k}`] = v;
+  }
+  if (clientRequestId) {
+    updates[`support_idempotency/${uid}/${clientRequestId}`] = {
+      ticket_id: ticketId,
+      message_id: msgId,
+      created_at: nowIso,
+    };
+  }
+  await db.ref().update(updates);
 
   if (adminUser && ownerId) {
     const notifRef = db.ref(`notifications/${ownerId}`).push();
@@ -1045,16 +1339,43 @@ export const replySupportTicket = onCall(async (request) => {
       body: message.length > 90 ? `${message.slice(0, 90)}...` : message,
       type: "support",
       ticket_id: ticketId,
+      ticket_number: ticket.ticket_number ?? null,
       is_read: false,
       created_at: nowIso,
     });
+
+    await writeAdminAuditLog({
+      actorUid: uid,
+      actorToken: token,
+      action: "ticket_admin_reply",
+      targetType: "support_ticket",
+      targetId: ticketId,
+      summary: `Replied to ${ticket.ticket_number ?? ticketId} (${nextStatus})`,
+      before: { status: ticket.status },
+      after: { status: nextStatus, message_id: msgId, has_attachment: !!attachment.url },
+      nowIso,
+    });
+  } else {
+    await pushAdminNotification({
+      ticketId,
+      ticketNumber: String(ticket.ticket_number ?? ticketId),
+      targetAdminUid: ticket.assigned_admin_id
+        ? String(ticket.assigned_admin_id)
+        : null,
+      title: `رد جديد من ${senderName} (${ticket.ticket_number ?? ticketId})`,
+      body: message.length > 90 ? `${message.slice(0, 90)}...` : message,
+      type: "support_user_reply",
+      priority: String(ticket.priority ?? "normal"),
+      nowIso,
+    });
   }
 
-  return { ok: true, message: msgData, status: nextStatus };
+  return { ok: true, duplicate: false, message: msgData, status: nextStatus };
 });
 
 /**
- * Admin-only ticket status update (open, in_progress, resolved) + user notification.
+ * Admin-only ticket status update (open, in_progress, resolved, closed)
+ * + SLA resolution timing + user notification + immutable audit log.
  */
 export const updateSupportTicketStatus = onCall(async (request) => {
   if (
@@ -1080,36 +1401,225 @@ export const updateSupportTicketStatus = onCall(async (request) => {
     throw new HttpsError("not-found", "Ticket not found.");
   }
 
+  const ticket = (snap.val() ?? {}) as Record<string, unknown>;
   const nowIso = new Date().toISOString();
+  const createdIso = String(ticket.created_at ?? nowIso);
+
   const patch: Record<string, unknown> = {
     status,
-    assigned_admin_id: request.auth.uid,
     updated_at: nowIso,
   };
+  if (!ticket.assigned_admin_id) {
+    patch.assigned_admin_id = request.auth.uid;
+    patch.assigned_at = nowIso;
+  }
   if (status === "resolved" || status === "closed") {
     patch.resolved_at = nowIso;
+    patch.resolution_time_ms = computeElapsedMs(createdIso, nowIso);
+    patch.sla_due_at = null;
+  } else {
+    patch.resolved_at = null;
+    patch.resolution_time_ms = null;
+    patch.sla_due_at = ticket.first_response_at
+      ? (ticket.resolution_due_at ?? null)
+      : (ticket.first_response_due_at ?? null);
   }
   await ticketRef.update(patch);
 
-  const ownerId = String(snap.child("user_id").val() ?? "");
+  const ownerId = String(ticket.user_id ?? "");
   if (ownerId) {
     const statusAr =
       status === "resolved"
         ? "تم الحل ✓"
-        : status === "in_progress"
-          ? "قيد المعالجة"
-          : "مفتوحة";
+        : status === "closed"
+          ? "مغلقة"
+          : status === "in_progress"
+            ? "قيد المعالجة"
+            : "مفتوحة";
     const notifRef = db.ref(`notifications/${ownerId}`).push();
     await notifRef.set({
       id: notifRef.key,
       title: "تحديث حالة تذكرة الدعم",
-      body: `التذكرة #${snap.child("ticket_number").val() ?? ticketId}: ${statusAr}`,
+      body: `التذكرة #${ticket.ticket_number ?? ticketId}: ${statusAr}`,
       type: "support",
       ticket_id: ticketId,
+      ticket_number: ticket.ticket_number ?? null,
       is_read: false,
       created_at: nowIso,
     });
   }
 
+  await writeAdminAuditLog({
+    actorUid: request.auth.uid,
+    actorToken: request.auth.token as Record<string, unknown>,
+    action: "ticket_status_update",
+    targetType: "support_ticket",
+    targetId: ticketId,
+    summary: `Status ${ticket.status ?? "open"} -> ${status} (${ticket.ticket_number ?? ticketId})`,
+    before: { status: ticket.status ?? "open" },
+    after: { status, resolved_at: patch.resolved_at ?? null },
+    nowIso,
+  });
+
   return { ok: true, ticket_id: ticketId, status };
+});
+
+/**
+ * Admin-only ticket assignment strictly restricted to verified support administrators.
+ */
+export const assignSupportTicket = onCall(async (request) => {
+  if (
+    !request.auth ||
+    !(await isAdminUser(
+      request.auth.uid,
+      request.auth.token as Record<string, unknown>
+    ))
+  ) {
+    throw new HttpsError("permission-denied", "Admin privileges required.");
+  }
+
+  const data = (request.data ?? {}) as Record<string, unknown>;
+  const ticketId = String(data.ticket_id ?? "").trim();
+  const assigneeUid = String(data.assignee_uid ?? "").trim();
+  if (!ticketId || !assigneeUid) {
+    throw new HttpsError("invalid-argument", "ticket_id and assignee_uid are required.");
+  }
+
+  const targetIsAdmin = await isAdminUser(assigneeUid, undefined, true);
+  if (!targetIsAdmin) {
+    throw new HttpsError(
+      "permission-denied",
+      "Tickets may only be assigned to verified Admin accounts."
+    );
+  }
+
+  const ticketRef = db.ref(`support_tickets/${ticketId}`);
+  const snap = await ticketRef.get();
+  if (!snap.exists()) {
+    throw new HttpsError("not-found", "Ticket not found.");
+  }
+  const ticket = (snap.val() ?? {}) as Record<string, unknown>;
+
+  const assigneeSnap = await db.ref(`profiles/${assigneeUid}`).get();
+  const assigneeProfile = (assigneeSnap.val() ?? {}) as Record<string, unknown>;
+  let assigneeName = String(assigneeProfile.full_name ?? "").trim();
+  let assigneeEmail = String(assigneeProfile.email ?? "").trim();
+  if (!assigneeName || !assigneeEmail) {
+    try {
+      const rec = await admin.auth().getUser(assigneeUid);
+      assigneeName = assigneeName || rec.displayName || rec.email || "Admin";
+      assigneeEmail = assigneeEmail || rec.email || "";
+    } catch {
+      assigneeName = assigneeName || "Admin";
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  await ticketRef.update({
+    assigned_admin_id: assigneeUid,
+    assigned_admin_name: assigneeName,
+    assigned_admin_email: assigneeEmail,
+    assigned_at: nowIso,
+    updated_at: nowIso,
+  });
+
+  await pushAdminNotification({
+    ticketId,
+    ticketNumber: String(ticket.ticket_number ?? ticketId),
+    targetAdminUid: assigneeUid,
+    title: `إسناد تذكرة دعم (${ticket.ticket_number ?? ticketId})`,
+    body: `تم إسناد التذكرة إلى ${assigneeName}: ${ticket.subject ?? ""}`,
+    type: "support_assigned",
+    priority: String(ticket.priority ?? "normal"),
+    nowIso,
+  });
+
+  await writeAdminAuditLog({
+    actorUid: request.auth.uid,
+    actorToken: request.auth.token as Record<string, unknown>,
+    action: "ticket_assign",
+    targetType: "support_ticket",
+    targetId: ticketId,
+    summary: `Assigned ${ticket.ticket_number ?? ticketId} to ${assigneeEmail || assigneeUid}`,
+    before: { assigned_admin_id: ticket.assigned_admin_id ?? null },
+    after: { assigned_admin_id: assigneeUid, assigned_admin_name: assigneeName },
+    nowIso,
+  });
+
+  return {
+    ok: true,
+    ticket_id: ticketId,
+    assigned_admin_id: assigneeUid,
+    assigned_admin_name: assigneeName,
+    assigned_admin_email: assigneeEmail,
+  };
+});
+
+/**
+ * Admin-only ticket priority update (recomputes SLA deadlines & logs audit record).
+ */
+export const updateSupportTicketPriority = onCall(async (request) => {
+  if (
+    !request.auth ||
+    !(await isAdminUser(
+      request.auth.uid,
+      request.auth.token as Record<string, unknown>
+    ))
+  ) {
+    throw new HttpsError("permission-denied", "Admin privileges required.");
+  }
+
+  const data = (request.data ?? {}) as Record<string, unknown>;
+  const ticketId = String(data.ticket_id ?? "").trim();
+  if (!ticketId) {
+    throw new HttpsError("invalid-argument", "ticket_id is required.");
+  }
+
+  let priority;
+  try {
+    priority = normalizeTicketPriority(data.priority);
+  } catch (err) {
+    throw new HttpsError(
+      "invalid-argument",
+      err instanceof Error ? err.message : "Invalid priority."
+    );
+  }
+
+  const ticketRef = db.ref(`support_tickets/${ticketId}`);
+  const snap = await ticketRef.get();
+  if (!snap.exists()) {
+    throw new HttpsError("not-found", "Ticket not found.");
+  }
+  const ticket = (snap.val() ?? {}) as Record<string, unknown>;
+  const createdMs = Date.parse(String(ticket.created_at ?? "")) || Date.now();
+  const sla = computeSlaDeadlines(createdMs, priority);
+  const nowIso = new Date().toISOString();
+  const isDone =
+    ticket.status === "resolved" || ticket.status === "closed";
+
+  await ticketRef.update({
+    priority,
+    first_response_due_at: sla.firstResponseDueAt,
+    resolution_due_at: sla.resolutionDueAt,
+    sla_due_at: isDone
+      ? null
+      : (ticket.first_response_at
+          ? sla.resolutionDueAt
+          : sla.firstResponseDueAt),
+    updated_at: nowIso,
+  });
+
+  await writeAdminAuditLog({
+    actorUid: request.auth.uid,
+    actorToken: request.auth.token as Record<string, unknown>,
+    action: "ticket_priority_update",
+    targetType: "support_ticket",
+    targetId: ticketId,
+    summary: `Priority ${ticket.priority ?? "normal"} -> ${priority} (${ticket.ticket_number ?? ticketId})`,
+    before: { priority: ticket.priority ?? "normal" },
+    after: { priority },
+    nowIso,
+  });
+
+  return { ok: true, ticket_id: ticketId, priority, ...sla };
 });

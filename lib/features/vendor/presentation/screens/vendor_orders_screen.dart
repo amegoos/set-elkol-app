@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
+import '../../../../core/constants/route_names.dart';
 import '../../../../core/extensions/build_context_ext.dart';
 import '../../../../core/network/firebase_providers.dart';
 import '../../../../core/theme/app_colors.dart';
@@ -427,6 +429,29 @@ class _VendorOrderCard extends StatelessWidget {
               ),
             ),
           ],
+          const SizedBox(height: 8),
+          TextButton.icon(
+            onPressed: () {
+              final uri = Uri(
+                path: RouteNames.support,
+                queryParameters: {
+                  'orderId': order.id,
+                  'category': 'order_issue',
+                },
+              ).toString();
+              context.push(uri);
+            },
+            style: TextButton.styleFrom(
+              minimumSize: const Size(double.infinity, 36),
+            ),
+            icon: const Icon(Icons.support_agent_outlined, size: 16),
+            label: Text(
+              context.tr(
+                'إبلاغ الإدارة عن مشكلة في هذا الطلب',
+                'Report Order Issue to Support',
+              ),
+            ),
+          ),
         ],
       ),
     );

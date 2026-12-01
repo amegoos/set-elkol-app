@@ -2,12 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../../core/constants/route_names.dart';
+import '../../../../core/services/support_service.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_typography.dart';
 import '../../../../core/theme/app_radius.dart';
 import '../../../../core/widgets/app_loading.dart';
 import '../../../../core/domain/entities/user_profile.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
+import '../../../notifications/presentation/screens/notifications_screen.dart';
 import '../providers/vendor_providers.dart';
 
 class VendorDashboardScreen extends ConsumerWidget {
@@ -18,6 +20,8 @@ class VendorDashboardScreen extends ConsumerWidget {
     final profile = ref.watch(currentProfileProvider);
     final earnings = ref.watch(vendorEarningsProvider);
     final orders = ref.watch(vendorOrdersListProvider);
+    final supportUnread = ref.watch(mySupportUnreadCountProvider);
+    final notifUnread = ref.watch(unreadNotificationsCountProvider);
 
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
@@ -37,11 +41,21 @@ class VendorDashboardScreen extends ConsumerWidget {
           ),
           IconButton(
             tooltip: 'الدعم الفني والتذاكر',
-            icon: const Icon(Icons.support_agent_outlined),
+            icon: Badge.count(
+              count: supportUnread,
+              isLabelVisible: supportUnread > 0,
+              backgroundColor: AppColors.primary,
+              child: const Icon(Icons.support_agent_outlined),
+            ),
             onPressed: () => context.push(RouteNames.support),
           ),
           IconButton(
-            icon: const Icon(Icons.notifications_outlined),
+            icon: Badge.count(
+              count: notifUnread,
+              isLabelVisible: notifUnread > 0,
+              backgroundColor: AppColors.primary,
+              child: const Icon(Icons.notifications_outlined),
+            ),
             onPressed: () => context.push(RouteNames.notifications),
           ),
           IconButton(

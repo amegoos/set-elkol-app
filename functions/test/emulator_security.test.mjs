@@ -5,6 +5,8 @@ import crypto from "node:crypto";
 const PROJECT_ID = "set-elkol";
 const AUTH_URL = "http://127.0.0.1:19099";
 const DB_URL = "http://127.0.0.1:19000";
+const STORAGE_URL = "http://127.0.0.1:19199";
+const STORAGE_BUCKET = "set-elkol.firebasestorage.app";
 const FN_URL = `http://127.0.0.1:15001/${PROJECT_ID}/us-central1`;
 
 async function createUser(email, password = "Password123!") {
@@ -19,6 +21,63 @@ async function createUser(email, password = "Password123!") {
   const json = await res.json();
   assert.ok(json.localId && json.idToken, `Failed auth signup: ${JSON.stringify(json)}`);
   return { uid: json.localId, token: json.idToken };
+}
+
+async function signInUser(email, password = "Password123!") {
+  const res = await fetch(
+    `${AUTH_URL}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=fake-api-key`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password, returnSecureToken: true }),
+    }
+  );
+  const json = await res.json();
+  assert.ok(json.localId && json.idToken, `Failed auth signin: ${JSON.stringify(json)}`);
+  return { uid: json.localId, token: json.idToken };
+}
+
+async function storageUpload(objectPath, { token, contentType = "image/png", bytes }) {
+  const boundary = "setelkol_storage_boundary";
+  const meta = JSON.stringify({ name: objectPath, contentType });
+  const multipartBody = Buffer.concat([
+    Buffer.from(
+      `--${boundary}\r\nContent-Type: application/json; charset=utf-8\r\n\r\n${meta}\r\n--${boundary}\r\nContent-Type: ${contentType}\r\n\r\n`
+    ),
+    bytes,
+    Buffer.from(`\r\n--${boundary}--`),
+  ]);
+  const res = await fetch(
+    `${STORAGE_URL}/v0/b/${STORAGE_BUCKET}/o?name=${encodeURIComponent(objectPath)}`,
+    {
+      method: "POST",
+      headers: {
+        ...(token ? { Authorization: `Firebase ${token}` } : {}),
+        "X-Goog-Upload-Protocol": "multipart",
+        "Content-Type": `multipart/related; boundary=${boundary}`,
+      },
+      body: multipartBody,
+    }
+  );
+  const text = await res.text();
+  let json = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    json = text;
+  }
+  return { status: res.status, json };
+}
+
+async function storageRead(objectPath, { token } = {}) {
+  const res = await fetch(
+    `${STORAGE_URL}/v0/b/${STORAGE_BUCKET}/o/${encodeURIComponent(objectPath)}?alt=media`,
+    {
+      method: "GET",
+      headers: token ? { Authorization: `Firebase ${token}` } : {},
+    }
+  );
+  return { status: res.status };
 }
 
 async function dbRequest(path, method, { token, admin = false, body } = {}) {
@@ -669,5 +728,230 @@ test("Firebase Emulator Security & Cloud Functions Suite", async (t) => {
       token: customerA.token,
     });
     assert.equal(Object.values(persistedMsgs.data).length, 3);
+  });
+
+  await t.test("SUP-02: Priority/SLA, Storage Attachments, Admin Notifications, Assignment, Audit Logs & Idempotency", async () => {
+    // 1. Verify Admin session mints Custom Claim (`admin: true`) for Storage rules & backend
+    const verifyRes = await callFunction("verifyAdminSession", adminUser.token, {});
+    assert.equal(verifyRes.status, 200);
+    assert.equal(verifyRes.json.result.isAdmin, true);
+    const refreshedAdmin = await signInUser("realadmin@example.com");
+    adminUser.token = refreshedAdmin.token;
+
+    // 2. Firebase Storage security rules on /support_attachments/{uid}/{fileName}
+    const pngBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64"
+    );
+    const ownerObjectPath = `support_attachments/${customerA.uid}/receipt_1.png`;
+    const uploadOk = await storageUpload(ownerObjectPath, {
+      token: customerA.token,
+      contentType: "image/png",
+      bytes: pngBytes,
+    });
+    assert.equal(uploadOk.status, 200, `Storage upload failed: ${JSON.stringify(uploadOk.json)}`);
+
+    // Owner and Admin can read attachment; Customer B & unauthenticated cannot
+    const ownerRead = await storageRead(ownerObjectPath, { token: customerA.token });
+    assert.equal(ownerRead.status, 200);
+    const adminRead = await storageRead(ownerObjectPath, { token: adminUser.token });
+    assert.equal(adminRead.status, 200);
+    const crossRead = await storageRead(ownerObjectPath, { token: customerB.token });
+    assert.notEqual(crossRead.status, 200);
+    const anonRead = await storageRead(ownerObjectPath);
+    assert.notEqual(anonRead.status, 200);
+
+    // Cross-user upload, invalid MIME, >5MB upload, and root path upload are rejected
+    const crossUpload = await storageUpload(ownerObjectPath, {
+      token: customerB.token,
+      contentType: "image/png",
+      bytes: pngBytes,
+    });
+    assert.notEqual(crossUpload.status, 200);
+
+    const badMime = await storageUpload(
+      `support_attachments/${customerA.uid}/bad.txt`,
+      {
+        token: customerA.token,
+        contentType: "text/plain",
+        bytes: Buffer.from("hello"),
+      }
+    );
+    assert.notEqual(badMime.status, 200);
+
+    const oversized = await storageUpload(
+      `support_attachments/${customerA.uid}/huge.png`,
+      {
+        token: customerA.token,
+        contentType: "image/png",
+        bytes: Buffer.alloc(5 * 1024 * 1024 + 64, 1),
+      }
+    );
+    assert.notEqual(oversized.status, 200);
+
+    const otherPath = await storageUpload("public_hack/test.png", {
+      token: customerA.token,
+      contentType: "image/png",
+      bytes: pngBytes,
+    });
+    assert.notEqual(otherPath.status, 200);
+
+    // 3. Create ticket with Critical priority, attachment, and client_request_id idempotency
+    const attUrl = `${STORAGE_URL}/v0/b/${STORAGE_BUCKET}/o/${encodeURIComponent(
+      ownerObjectPath
+    )}?alt=media`;
+
+    // Cross-user attachment reference blocked by server validation
+    const stolenAttTicket = await callFunction("createSupportTicket", customerB.token, {
+      category: "order_issue",
+      priority: "high",
+      subject: "محاولة سرقة مرفق",
+      message: "اختبار صلاحية المرفقات",
+      attachment_url: attUrl,
+      attachment_path: ownerObjectPath,
+    });
+    assert.notEqual(stolenAttTicket.status, 200);
+
+    const reqId = `req_${Date.now()}_crit`;
+    const createdCrit = await callFunction("createSupportTicket", customerA.token, {
+      category: "payment",
+      priority: "critical",
+      subject: "خصم مزدوج في الدفع الإلكتروني",
+      message: "مرفق صورة الإيصال يرجى المراجعة العاجلة",
+      attachment_url: attUrl,
+      attachment_path: ownerObjectPath,
+      client_request_id: reqId,
+    });
+    assert.equal(createdCrit.status, 200);
+    assert.equal(createdCrit.json.result.duplicate, false);
+    const critTicket = createdCrit.json.result.ticket;
+    assert.equal(critTicket.priority, "critical");
+    assert.equal(critTicket.attachment_count, 1);
+    assert.ok(critTicket.first_response_due_at, "Missing SLA first_response_due_at");
+    assert.ok(critTicket.resolution_due_at, "Missing SLA resolution_due_at");
+    assert.equal(critTicket.unread_by_admin, 1);
+
+    // Duplicate retry with SAME client_request_id returns existing ticket without creating duplicate
+    const dupRetry = await callFunction("createSupportTicket", customerA.token, {
+      category: "payment",
+      priority: "critical",
+      subject: "خصم مزدوج في الدفع الإلكتروني",
+      message: "مرفق صورة الإيصال يرجى المراجعة العاجلة",
+      attachment_url: attUrl,
+      attachment_path: ownerObjectPath,
+      client_request_id: reqId,
+    });
+    assert.equal(dupRetry.status, 200);
+    assert.equal(dupRetry.json.result.duplicate, true);
+    assert.equal(dupRetry.json.result.ticket.id, critTicket.id);
+
+    // 4. Real-time Admin Notifications created & restricted to Admins only
+    const custReadAdminNotifs = await dbRequest("admin_notifications", "GET", {
+      token: customerA.token,
+    });
+    assert.equal(custReadAdminNotifs.status, 401);
+
+    const adminNotifs = await dbRequest("admin_notifications", "GET", {
+      token: adminUser.token,
+    });
+    assert.equal(adminNotifs.status, 200);
+    assert.ok(
+      Object.values(adminNotifs.data).some((n) => n.ticket_id === critTicket.id),
+      "Admin real-time notification missing for new critical ticket"
+    );
+
+    // 5. Customers cannot tamper SLA/priority/assignment directly
+    const directPrioTamper = await dbRequest(
+      `support_tickets/${critTicket.id}/priority`,
+      "PUT",
+      { token: customerA.token, body: "low" }
+    );
+    assert.equal(directPrioTamper.status, 401);
+
+    const directAssignTamper = await dbRequest(
+      `support_tickets/${critTicket.id}/assigned_admin_id`,
+      "PUT",
+      { token: customerA.token, body: customerA.uid }
+    );
+    assert.equal(directAssignTamper.status, 401);
+
+    // 6. Secure Assignment: Reject assigning to non-admin Customer B; Allow assigning to Admin
+    const assignToCustomer = await callFunction("assignSupportTicket", adminUser.token, {
+      ticket_id: critTicket.id,
+      assignee_uid: customerB.uid,
+    });
+    assert.notEqual(assignToCustomer.status, 200);
+
+    const assignToAdmin = await callFunction("assignSupportTicket", adminUser.token, {
+      ticket_id: critTicket.id,
+      assignee_uid: adminUser.uid,
+    });
+    assert.equal(assignToAdmin.status, 200);
+    assert.equal(assignToAdmin.json.result.assigned_admin_id, adminUser.uid);
+
+    // Update priority recalculates SLA deadlines
+    const prioUpdate = await callFunction("updateSupportTicketPriority", adminUser.token, {
+      ticket_id: critTicket.id,
+      priority: "high",
+    });
+    assert.equal(prioUpdate.status, 200);
+    assert.equal(prioUpdate.json.result.priority, "high");
+
+    // 7. First-response & Resolution Time Tracking + Idempotent Admin Reply
+    const replyReqId = `reply_${Date.now()}_1`;
+    const firstReply = await callFunction("replySupportTicket", adminUser.token, {
+      ticket_id: critTicket.id,
+      message: "تم التحقق وجاري رد المبلغ المكرر.",
+      client_request_id: replyReqId,
+    });
+    assert.equal(firstReply.status, 200);
+    assert.equal(firstReply.json.result.duplicate, false);
+
+    const dupReply = await callFunction("replySupportTicket", adminUser.token, {
+      ticket_id: critTicket.id,
+      message: "تم التحقق وجاري رد المبلغ المكرر.",
+      client_request_id: replyReqId,
+    });
+    assert.equal(dupReply.status, 200);
+    assert.equal(dupReply.json.result.duplicate, true);
+
+    const resolveCrit = await callFunction("updateSupportTicketStatus", adminUser.token, {
+      ticket_id: critTicket.id,
+      status: "resolved",
+    });
+    assert.equal(resolveCrit.status, 200);
+
+    const finalTicket = await dbRequest(`support_tickets/${critTicket.id}`, "GET", {
+      token: adminUser.token,
+    });
+    assert.equal(finalTicket.status, 200);
+    assert.ok(finalTicket.data.first_response_at, "first_response_at missing");
+    assert.equal(typeof finalTicket.data.first_response_ms, "number");
+    assert.ok(finalTicket.data.resolved_at, "resolved_at missing");
+    assert.equal(typeof finalTicket.data.resolution_time_ms, "number");
+    assert.equal(finalTicket.data.unread_by_admin, 0);
+    assert.ok(finalTicket.data.unread_by_user >= 1);
+
+    // 8. Immutable Admin Audit Logs: Readable by Admins only, write-protected from ALL clients
+    const auditCustDenied = await dbRequest("admin_audit_logs", "GET", {
+      token: customerA.token,
+    });
+    assert.equal(auditCustDenied.status, 401);
+
+    const auditAdminWriteDenied = await dbRequest("admin_audit_logs/tamper1", "PUT", {
+      token: adminUser.token,
+      body: { id: "tamper1", action: "forged" },
+    });
+    assert.equal(auditAdminWriteDenied.status, 401);
+
+    const auditLogs = await dbRequest("admin_audit_logs", "GET", {
+      token: adminUser.token,
+    });
+    assert.equal(auditLogs.status, 200);
+    const actions = new Set(Object.values(auditLogs.data).map((l) => l.action));
+    assert.ok(actions.has("ticket_assign"), "Audit log missing ticket_assign");
+    assert.ok(actions.has("ticket_priority_update"), "Audit log missing ticket_priority_update");
+    assert.ok(actions.has("ticket_admin_reply"), "Audit log missing ticket_admin_reply");
+    assert.ok(actions.has("ticket_status_update"), "Audit log missing ticket_status_update");
   });
 });

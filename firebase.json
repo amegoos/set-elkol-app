@@ -2,6 +2,9 @@
   "database": {
     "rules": "database.rules.json"
   },
+  "storage": {
+    "rules": "storage.rules"
+  },
   "functions": [
     {
       "source": "functions",
@@ -30,6 +33,10 @@
     "database": {
       "host": "127.0.0.1",
       "port": 19000
+    },
+    "storage": {
+      "host": "127.0.0.1",
+      "port": 19199
     },
     "hub": {
       "host": "127.0.0.1",

@@ -1,3 +1,4 @@
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/domain/entities/category.dart';
@@ -123,7 +124,25 @@ final adminPromosProvider = FutureProvider<List<PromoCode>>((ref) {
 });
 
 final adminTicketsProvider = StreamProvider<List<SupportTicket>>((ref) {
-  return ref.watch(supportServiceProvider).watchAllTickets();
+  final limit = ref.watch(adminTicketsLimitProvider);
+  return ref.watch(supportServiceProvider).watchAllTickets(limit: limit);
+});
+
+final adminNotificationsProvider =
+    StreamProvider<List<Map<String, dynamic>>>((ref) {
+  if (Firebase.apps.isEmpty) return Stream.value(const []);
+  return ref.watch(supportServiceProvider).watchAdminNotifications();
+});
+
+final adminAuditLogsProvider = StreamProvider<List<AdminAuditLog>>((ref) {
+  if (Firebase.apps.isEmpty) return Stream.value(const []);
+  return ref.watch(supportServiceProvider).watchAdminAuditLogs(limit: 80);
+});
+
+final authorizedAdminsProvider =
+    FutureProvider<List<AuthorizedAdminSummary>>((ref) {
+  if (Firebase.apps.isEmpty) return Future.value(const []);
+  return ref.watch(supportServiceProvider).fetchAuthorizedAdmins();
 });
 
 final adminBannersProvider =

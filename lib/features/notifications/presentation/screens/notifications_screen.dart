@@ -1,6 +1,9 @@
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
+import '../../../../core/constants/route_names.dart';
 import '../../../../core/extensions/build_context_ext.dart';
 import '../../../../core/network/firebase_providers.dart';
 import '../../../../core/theme/app_colors.dart';
@@ -10,6 +13,7 @@ import '../../../../core/widgets/app_loading.dart';
 
 final notificationsProvider =
     StreamProvider<List<Map<String, dynamic>>>((ref) {
+  if (Firebase.apps.isEmpty) return Stream.value(const []);
   final auth = ref.watch(firebaseAuthProvider);
   final db = ref.watch(firebaseDatabaseProvider);
   final userId = auth.currentUser?.uid;
@@ -29,6 +33,11 @@ final notificationsProvider =
         (b['created_at'] as String? ?? '').compareTo(a['created_at'] as String? ?? ''));
     return items;
   });
+});
+
+final unreadNotificationsCountProvider = Provider<int>((ref) {
+  final notifs = ref.watch(notificationsProvider).asData?.value ?? const [];
+  return notifs.where((n) => n['is_read'] != true).length;
 });
 
 class NotificationsScreen extends ConsumerWidget {
@@ -85,12 +94,24 @@ class NotificationsScreen extends ConsumerWidget {
               return InkWell(
                 borderRadius: AppRadius.card,
                 onTap: () async {
-                  final uid = ref.read(firebaseAuthProvider).currentUser?.uid;
+                  final uid = Firebase.apps.isNotEmpty
+                      ? ref.read(firebaseAuthProvider).currentUser?.uid
+                      : null;
                   if (uid != null && !isRead && n['id'] != null) {
                     await ref
                         .read(firebaseDatabaseProvider)
                         .ref('notifications/$uid/${n['id']}')
                         .update({'is_read': true});
+                  }
+                  if (!context.mounted) return;
+                  final ticketId = n['ticket_id']?.toString() ?? '';
+                  final orderId = n['order_id']?.toString() ?? '';
+                  if (ticketId.isNotEmpty) {
+                    context.push('/support/ticket/$ticketId');
+                  } else if (n['type']?.toString().startsWith('support') == true) {
+                    context.push(RouteNames.support);
+                  } else if (orderId.isNotEmpty) {
+                    context.push('/order-tracking/$orderId');
                   }
                 },
                 child: Container(

@@ -186,11 +186,11 @@
 
     "support_tickets": {
       ".read": "auth != null && ((auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || (query.orderByChild === 'user_id' && query.equalTo === auth.uid))",
-      ".indexOn": ["user_id", "status", "category", "user_role", "updated_at"],
+      ".indexOn": ["user_id", "status", "priority", "category", "user_role", "assigned_admin_id", "updated_at", "sla_due_at"],
       "$ticketId": {
         ".read": "auth != null && ((auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || data.child('user_id').val() === auth.uid)",
-        ".write": "auth != null && ((auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || (newData.exists() && newData.child('user_id').val() === auth.uid && root.child('profiles').child(auth.uid).child('is_suspended').val() !== true && (!data.exists() ? (newData.child('status').val() === 'open' && (!newData.child('unread_by_user').exists() || newData.child('unread_by_user').val() === 0)) : (data.child('user_id').val() === auth.uid && newData.child('status').val() === data.child('status').val() && (!newData.child('assigned_admin_id').exists() || newData.child('assigned_admin_id').val() === data.child('assigned_admin_id').val()) && (!newData.child('unread_by_user').exists() || newData.child('unread_by_user').val() === 0 || newData.child('unread_by_user').val() === data.child('unread_by_user').val())))))",
-        ".validate": "newData.hasChildren(['user_id', 'subject', 'status']) && newData.child('user_id').isString() && newData.child('subject').isString() && newData.child('subject').val().length >= 2 && newData.child('subject').val().length <= 200",
+        ".write": "auth != null && ((auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || (newData.exists() && newData.child('user_id').val() === auth.uid && root.child('profiles').child(auth.uid).child('is_suspended').val() !== true && (!data.exists() ? (newData.child('status').val() === 'open' && (!newData.child('unread_by_user').exists() || newData.child('unread_by_user').val() === 0) && !newData.child('assigned_admin_id').exists() && !newData.child('first_response_at').exists() && !newData.child('resolved_at').exists()) : (data.child('user_id').val() === auth.uid && newData.child('status').val() === data.child('status').val() && (!newData.child('priority').exists() || newData.child('priority').val() === data.child('priority').val()) && (!newData.child('assigned_admin_id').exists() || newData.child('assigned_admin_id').val() === data.child('assigned_admin_id').val()) && (!newData.child('first_response_at').exists() || newData.child('first_response_at').val() === data.child('first_response_at').val()) && (!newData.child('resolved_at').exists() || newData.child('resolved_at').val() === data.child('resolved_at').val()) && (!newData.child('unread_by_user').exists() || newData.child('unread_by_user').val() === 0 || newData.child('unread_by_user').val() === data.child('unread_by_user').val())))))",
+        ".validate": "newData.hasChildren(['user_id', 'subject', 'status']) && newData.child('user_id').isString() && newData.child('subject').isString() && newData.child('subject').val().length >= 2 && newData.child('subject').val().length <= 200 && (!newData.child('priority').exists() || newData.child('priority').val() === 'low' || newData.child('priority').val() === 'normal' || newData.child('priority').val() === 'medium' || newData.child('priority').val() === 'high' || newData.child('priority').val() === 'critical' || newData.child('priority').val() === 'urgent')",
         "user_id": {
           ".validate": "!data.exists() || newData.val() === data.val()"
         },
@@ -205,10 +205,29 @@
         ".read": "auth != null && ((auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || root.child('support_tickets').child($ticketId).child('user_id').val() === auth.uid)",
         ".indexOn": ["created_at"],
         "$msgId": {
-          ".write": "auth != null && ((auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || (!data.exists() && root.child('support_tickets').child($ticketId).child('user_id').val() === auth.uid && newData.child('sender_id').val() === auth.uid && newData.child('is_from_admin').val() === false && (!newData.child('sender_role').exists() || newData.child('sender_role').val() !== 'admin')))",
-          ".validate": "newData.hasChildren(['sender_id', 'message', 'created_at', 'is_from_admin']) && newData.child('sender_id').isString() && newData.child('message').isString() && newData.child('message').val().length >= 1 && newData.child('message').val().length <= 2000 && newData.child('is_from_admin').isBoolean() && (!newData.child('ticket_id').exists() || newData.child('ticket_id').val() === $ticketId)"
+          ".write": "auth != null && ((auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || (!data.exists() && root.child('support_tickets').child($ticketId).child('user_id').val() === auth.uid && newData.child('sender_id').val() === auth.uid && newData.child('is_from_admin').val() === false && (!newData.child('sender_role').exists() || newData.child('sender_role').val() !== 'admin') && (!newData.child('attachment_path').exists() || newData.child('attachment_path').val() === null || newData.child('attachment_path').val().beginsWith('support_attachments/' + auth.uid + '/'))))",
+          ".validate": "newData.hasChildren(['sender_id', 'message', 'created_at', 'is_from_admin']) && newData.child('sender_id').isString() && newData.child('message').isString() && newData.child('message').val().length >= 1 && newData.child('message').val().length <= 2000 && newData.child('is_from_admin').isBoolean() && (!newData.child('ticket_id').exists() || newData.child('ticket_id').val() === $ticketId) && (!newData.child('attachment_url').exists() || newData.child('attachment_url').val() === null || (newData.child('attachment_url').isString() && newData.child('attachment_url').val().length <= 2048))"
         }
       }
+    },
+
+    "admin_notifications": {
+      ".read": "auth != null && (auth.token.admin === true || root.child('admins').child(auth.uid).val() === true)",
+      ".indexOn": ["created_at", "is_read", "ticket_id", "target_admin_uid"],
+      "$notifId": {
+        ".write": "auth != null && (auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) && data.exists() && newData.exists() && newData.child('id').val() === data.child('id').val() && newData.child('title').val() === data.child('title').val() && newData.child('created_at').val() === data.child('created_at').val()"
+      }
+    },
+
+    "admin_audit_logs": {
+      ".read": "auth != null && (auth.token.admin === true || root.child('admins').child(auth.uid).val() === true)",
+      ".indexOn": ["timestamp", "actor_uid", "target_id", "action"],
+      ".write": false
+    },
+
+    "support_idempotency": {
+      ".read": false,
+      ".write": false
     },
 
     "notifications": {

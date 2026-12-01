@@ -7,6 +7,7 @@ import '../../../../core/constants/route_names.dart';
 import '../../../../core/domain/entities/user_profile.dart';
 import '../../../../core/extensions/build_context_ext.dart';
 import '../../../../core/localization/app_localizations.dart';
+import '../../../../core/services/support_service.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_radius.dart';
 import '../../../../core/theme/app_theme.dart';
@@ -26,6 +27,7 @@ class ProfileScreen extends ConsumerWidget {
 
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final themeMode = ref.watch(themeModeProvider);
+    final unreadSupport = ref.watch(mySupportUnreadCountProvider);
 
     if (profile == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -217,6 +219,7 @@ class ProfileScreen extends ConsumerWidget {
                   label: isAr
                       ? 'المساعدة والدعم الفني'
                       : 'Help & Support',
+                  badgeCount: unreadSupport,
                   onTap: () {
                     debugPrint(
                         '>>> [ProfileScreen] Help & Support tapped! <<<');
@@ -637,8 +640,31 @@ class _MenuSection extends StatelessWidget {
           color: item.color ?? (isDark ? Colors.white : AppColors.textPrimary),
         ),
       ),
-      trailing: Icon(Icons.arrow_forward_ios,
-          size: 14, color: isDark ? Colors.grey.shade500 : AppColors.textHint),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (item.badgeCount > 0) ...[
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              decoration: BoxDecoration(
+                color: AppColors.primary,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                '${item.badgeCount}',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 11,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+          ],
+          Icon(Icons.arrow_forward_ios,
+              size: 14, color: isDark ? Colors.grey.shade500 : AppColors.textHint),
+        ],
+      ),
       onTap: item.onTap,
     );
   }
@@ -650,9 +676,11 @@ class _MenuItem {
     required this.label,
     required this.onTap,
     this.color,
+    this.badgeCount = 0,
   });
   final IconData icon;
   final String label;
   final VoidCallback onTap;
   final Color? color;
+  final int badgeCount;
 }
