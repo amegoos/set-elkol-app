@@ -7,8 +7,12 @@ import 'package:set_elkol_app/core/domain/entities/product.dart';
 import 'package:set_elkol_app/core/domain/entities/user_profile.dart';
 import 'package:set_elkol_app/features/auth/presentation/providers/auth_provider.dart';
 import 'package:set_elkol_app/features/customer/presentation/providers/customer_providers.dart';
+import 'package:set_elkol_app/features/customer/presentation/screens/order_tracking_screen.dart';
 import 'package:set_elkol_app/features/vendor/presentation/providers/vendor_providers.dart';
+import 'package:set_elkol_app/features/vendor/presentation/screens/vendor_orders_screen.dart';
 import 'package:set_elkol_app/features/vendor/presentation/screens/vendor_products_screen.dart';
+import 'package:set_elkol_app/core/localization/app_localizations.dart';
+import 'package:set_elkol_app/core/theme/app_theme.dart';
 
 void main() {
   group('Vendor Menu Management CRUD & Security Tests', () {
@@ -326,6 +330,142 @@ void main() {
       );
 
       unauthorizedContainer.dispose();
+    });
+
+    test(
+        '9. ORDER LIFECYCLE: VendorOrder parses multi-vendor shares & OrderModel preserves vendor_ids',
+        () {
+      final raw = {
+        'id': 'ord-mv-1',
+        'order_number': 'SK-554433',
+        'customer_id': 'cust-a',
+        'customer_name': 'سارة محمود',
+        'vendor_id': 'vendor-alpha',
+        'vendor_ids': {'vendor-alpha': true, 'vendor-beta': true},
+        'subtotal': 350.0,
+        'delivery_fee': 25.0,
+        'total_amount': 375.0,
+        'status': 'pending',
+        'payment_method': 'instapay',
+        'payment_status': 'awaiting_verification',
+        'items': [
+          {
+            'product_id': 'p1',
+            'product_name': 'طاجن بامية',
+            'vendor_id': 'vendor-alpha',
+            'unit_price': 150.0,
+            'quantity': 1,
+            'total_price': 150.0,
+          },
+          {
+            'product_id': 'p2',
+            'product_name': 'محشي كرنب',
+            'vendor_id': 'vendor-beta',
+            'unit_price': 100.0,
+            'quantity': 2,
+            'total_price': 200.0,
+          },
+        ],
+        'created_at': '2026-12-01T10:00:00.000Z',
+      };
+
+      final vo = VendorOrder.fromJson(raw);
+      expect(vo.id, 'ord-mv-1');
+      expect(vo.status, 'pending');
+      expect(vo.subtotalForVendor('vendor-alpha'), 150.0);
+      expect(vo.subtotalForVendor('vendor-beta'), 200.0);
+
+      final co = OrderModel.fromJson(raw);
+      expect(co.vendorId, 'vendor-alpha');
+      expect(co.vendorIds, containsAll(['vendor-alpha', 'vendor-beta']));
+      expect(co.status, 'pending');
+    });
+
+    testWidgets(
+        '10. ORDER UI: VendorOrdersScreen shows Accept/Reject on pending order & OrderTrackingScreen reflects accepted update',
+        (tester) async {
+      final pendingVendorOrder = VendorOrder(
+        id: 'ord-live-1',
+        orderNumber: 'SK-112233',
+        status: 'pending',
+        totalAmount: 220,
+        subtotal: 200,
+        deliveryFee: 20,
+        paymentMethod: 'cash_on_delivery',
+        paymentStatus: 'pending',
+        customerName: 'هدير علي',
+        vendorId: 'vendor-alpha',
+        createdAt: DateTime(2026, 12, 1, 10, 0),
+        items: const [
+          {
+            'product_id': 'p1',
+            'product_name': 'كشري بيتي',
+            'quantity': 2,
+            'unit_price': 100,
+            'total_price': 200,
+          }
+        ],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          key: UniqueKey(),
+          overrides: [
+            vendorOrdersListProvider
+                .overrideWith((ref) => Stream.value([pendingVendorOrder])),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            locale: const Locale('ar'),
+            supportedLocales: AppLocalizationConfig.supportedLocales,
+            localizationsDelegates: AppLocalizationConfig.delegates,
+            home: const VendorOrdersScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('#SK-112233'), findsOneWidget);
+      expect(find.text('→ مقبول'), findsOneWidget);
+      expect(find.text('رفض الطلب'), findsOneWidget);
+
+      final acceptedOrder = OrderModel(
+        id: 'ord-live-1',
+        orderNumber: 'SK-112233',
+        customerId: 'cust-a',
+        vendorId: 'vendor-alpha',
+        vendorName: 'مطبخ أم أحمد',
+        subtotal: 200,
+        deliveryFee: 20,
+        totalAmount: 220,
+        status: 'accepted',
+        paymentMethod: 'cash_on_delivery',
+        paymentStatus: 'pending',
+        createdAt: DateTime(2026, 12, 1, 10, 0),
+        items: pendingVendorOrder.items,
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          key: UniqueKey(),
+          overrides: [
+            orderDetailProvider
+                .overrideWith((ref, id) => Stream.value(acceptedOrder)),
+            vendorDetailProvider.overrideWith((ref, id) async => null),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            locale: const Locale('ar'),
+            supportedLocales: AppLocalizationConfig.supportedLocales,
+            localizationsDelegates: AppLocalizationConfig.delegates,
+            home: const OrderTrackingScreen(orderId: 'ord-live-1'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('#SK-112233'), findsOneWidget);
+      expect(find.text('مطبخ أم أحمد'), findsOneWidget);
     });
   });
 }

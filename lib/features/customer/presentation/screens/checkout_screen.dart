@@ -1,7 +1,12 @@
+import 'dart:async';
+
+import 'package:cloud_functions/cloud_functions.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../../core/config/app_config.dart';
 import '../../../../core/constants/route_names.dart';
 import '../../../../core/domain/entities/address.dart';
 import '../../../../core/extensions/build_context_ext.dart';
@@ -90,7 +95,8 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
   }
 
   Future<void> _placeOrder(CartState cart, Address? selectedAddress) async {
-    final user = ref.read(firebaseAuthProvider).currentUser;
+    final user =
+        ref.read(authProvider).user ?? ref.read(firebaseAuthProvider).currentUser;
     final profile = ref.read(currentProfileProvider);
     if (user == null || profile == null) {
       context.showSnack(
@@ -102,6 +108,24 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
     }
 
     if (cart.isEmpty) return;
+
+    final primaryVid = cart.vendorId?.trim() ?? '';
+    final hasInvalidVendor = primaryVid.isEmpty ||
+        cart.vendorIds.isEmpty ||
+        (!AppConfig.enableDemoAuth &&
+            cart.vendorIds.any((id) =>
+                id == '00000000-0000-0000-0000-000000000001' ||
+                id.startsWith('demo-')));
+    if (hasInvalidVendor && !kDebugMode) {
+      context.showSnack(
+        context.tr(
+          'عذراً، هذا الصنف تجريبي ولا يرتبط بمطبخ نشط حالياً. يرجى اختيار وجبة من مطبخ مسجل.',
+          'This dish is a sample item without an active kitchen. Please select a live kitchen meal.',
+        ),
+        isError: true,
+      );
+      return;
+    }
 
     if (_deliveryType == 'delivery' && selectedAddress == null) {
       context.showSnack(
@@ -202,12 +226,33 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
         if (res.data is Map && res.data['id'] != null) {
           createdOrderId = res.data['id'].toString();
         }
+      } on FirebaseFunctionsException catch (e) {
+        final msgLower = (e.message ?? '').toLowerCase();
+        final isBusinessRejection = e.code == 'permission-denied' ||
+            e.code == 'failed-precondition' ||
+            e.code == 'invalid-argument' ||
+            (e.code == 'not-found' &&
+                (msgLower.contains('product') || msgLower.contains('promo')));
+        if (isBusinessRejection) {
+          throw Exception(e.message ?? e.code);
+        }
+        debugPrint('[Checkout] Cloud Function createOrder fallback note: $e');
       } catch (e) {
         debugPrint('[Checkout] Cloud Function createOrder fallback note: $e');
       }
 
       // Guarded RTDB fallback when Functions haven't been deployed yet
       if (createdOrderId == null) {
+        if (primaryVid.isEmpty || cart.vendorIds.isEmpty) {
+          throw Exception(
+            mounted
+                ? context.tr(
+                    'بيانات المطبخ غير مكتملة لهذا الطلب',
+                    'Vendor information is missing for this order',
+                  )
+                : 'Vendor information is missing for this order',
+          );
+        }
         final orderRef = db.ref('orders').push();
         createdOrderId = orderRef.key!;
         final deliveryFee =
@@ -216,7 +261,7 @@ class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
             (cart.subtotal - cart.promoDiscount + deliveryFee).clamp(1.0, double.infinity);
         final nowIso = DateTime.now().toIso8601String();
         final vendorIdsMap = {for (final vid in cart.vendorIds) vid: true};
-        final primaryVendorId = cart.vendorId ?? '';
+        final primaryVendorId = primaryVid;
 
         final initialPaymentStatus = _paymentMethod == 'cash_on_delivery'
             ? 'pending'

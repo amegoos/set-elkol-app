@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/foundation.dart' hide Category;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -336,57 +337,86 @@ final categoriesProvider = FutureProvider<List<Category>>((ref) async {
 
 final selectedCategoryProvider = StateProvider<String?>((ref) => null);
 
-// ── All Active Vendors ─────────────────────────────────────────────────────────
+// ── All Active Vendors (Live RTDB stream-backed, no stale Future cache) ──────
+
+bool _isPlaceholderDemoId(String id) =>
+    id == '00000000-0000-0000-0000-000000000001' || id.startsWith('demo-');
+
+final _liveVendorsSnapshotProvider =
+    StreamProvider<Map<String, dynamic>?>((ref) {
+  if (Firebase.apps.isEmpty) return Stream.value(null);
+  final db = ref.watch(firebaseDatabaseProvider);
+  return db.ref('vendors').onValue.map((event) {
+    final val = event.snapshot.value;
+    if (val is Map) {
+      return Map<String, dynamic>.from(val);
+    }
+    return <String, dynamic>{};
+  });
+});
 
 final vendorsProvider = FutureProvider<List<Vendor>>((ref) async {
   final demoData = ref.watch(demoDataServiceProvider);
-  final Map<String, Vendor> vendorMap = {
-    for (final v in demoData.vendors) v.id: v,
-  };
+  final liveMapAsync = ref.watch(_liveVendorsSnapshotProvider);
+  final liveRaw = liveMapAsync.asData?.value;
 
-  try {
-    final db = ref.watch(firebaseDatabaseProvider);
-    final snapshot = await db
-        .ref('vendors')
-        .get()
-        .timeout(const Duration(milliseconds: 3500));
-    if (snapshot.exists && snapshot.value != null && snapshot.value is Map) {
-      final data = snapshot.value as Map;
-      for (final e in data.entries) {
-        if (e.value is! Map) continue;
-        final map = Map<String, dynamic>.from(e.value as Map);
-        map['id'] ??= e.key.toString();
-        final vendor = VendorModel.fromJson(map);
-        if (vendor.isActive) {
-          vendorMap[vendor.id] = vendor;
-        } else {
-          vendorMap.remove(vendor.id);
-        }
+  final realVendors = <String, Vendor>{};
+
+  void ingestRaw(Map data) {
+    for (final e in data.entries) {
+      if (e.value is! Map) continue;
+      final map = Map<String, dynamic>.from(e.value as Map);
+      map['id'] ??= e.key.toString();
+      final vendor = VendorModel.fromJson(map);
+      if (vendor.isActive && !_isPlaceholderDemoId(vendor.id)) {
+        realVendors[vendor.id] = vendor;
       }
     }
-  } catch (e) {
-    debugPrint('[VendorsProvider] Firebase fetch note: $e');
   }
 
-  return vendorMap.values.toList();
+  if (liveRaw != null) {
+    ingestRaw(liveRaw);
+  } else if (Firebase.apps.isNotEmpty) {
+    try {
+      final db = ref.watch(firebaseDatabaseProvider);
+      final snapshot = await db
+          .ref('vendors')
+          .get()
+          .timeout(const Duration(milliseconds: 3500));
+      if (snapshot.exists && snapshot.value is Map) {
+        ingestRaw(snapshot.value as Map);
+      }
+    } catch (e) {
+      debugPrint('[VendorsProvider] Firebase fetch note: $e');
+    }
+  }
+
+  // Only show real active vendors when live Firebase vendors exist.
+  // Keep sample catalog fallback strictly when no live vendors exist yet or demo auth is enabled.
+  if (realVendors.isNotEmpty) {
+    return realVendors.values.toList();
+  }
+  return demoData.vendors;
 });
 
 final vendorDetailProvider =
     FutureProvider.family<Vendor?, String>((ref, vendorId) async {
   final demoData = ref.watch(demoDataServiceProvider);
-  try {
-    final db = ref.watch(firebaseDatabaseProvider);
-    final snapshot = await db
-        .ref('vendors/$vendorId')
-        .get()
-        .timeout(const Duration(milliseconds: 2500));
-    if (snapshot.exists && snapshot.value is Map) {
-      final map = Map<String, dynamic>.from(snapshot.value as Map);
-      map['id'] ??= vendorId;
-      return VendorModel.fromJson(map);
+  if (Firebase.apps.isNotEmpty) {
+    try {
+      final db = ref.watch(firebaseDatabaseProvider);
+      final snapshot = await db
+          .ref('vendors/$vendorId')
+          .get()
+          .timeout(const Duration(milliseconds: 2500));
+      if (snapshot.exists && snapshot.value is Map) {
+        final map = Map<String, dynamic>.from(snapshot.value as Map);
+        map['id'] ??= vendorId;
+        return VendorModel.fromJson(map);
+      }
+    } catch (e) {
+      debugPrint('[VendorDetail] Firebase fetch fallback: $e');
     }
-  } catch (e) {
-    debugPrint('[VendorDetail] Firebase fetch fallback: $e');
   }
 
   return demoData.vendors.where((v) => v.id == vendorId).firstOrNull;
@@ -407,10 +437,17 @@ class AllProductsNotifier extends StateNotifier<AsyncValue<List<Product>>> {
   StreamSubscription? _subAdded;
   StreamSubscription? _subRemoved;
 
+  List<Product> _effectiveCatalog(Map<String, Product> liveMap) {
+    if (liveMap.isNotEmpty) {
+      return liveMap.values.toList();
+    }
+    return _demoData.products.where((p) => !p.isDeleted).toList();
+  }
+
   Future<void> _init() async {
-    final Map<String, Product> productMap = {
-      for (final p in _demoData.products.where((p) => !p.isDeleted)) p.id: p,
-    };
+    if (Firebase.apps.isEmpty) return;
+
+    final Map<String, Product> liveProductMap = {};
 
     try {
       final snapshot = await _db
@@ -424,14 +461,14 @@ class AllProductsNotifier extends StateNotifier<AsyncValue<List<Product>>> {
           final map = Map<String, dynamic>.from(e.value as Map);
           map['id'] ??= e.key.toString();
           if (map['is_deleted'] == true) {
-            productMap.remove(map['id']);
+            liveProductMap.remove(map['id']);
           } else {
             final prod = ProductModel.fromJson(map);
-            productMap[prod.id] = prod;
+            liveProductMap[prod.id] = prod;
           }
         }
         if (mounted) {
-          state = AsyncValue.data(productMap.values.toList());
+          state = AsyncValue.data(_effectiveCatalog(liveProductMap));
         }
       }
     } catch (e) {
@@ -445,12 +482,12 @@ class AllProductsNotifier extends StateNotifier<AsyncValue<List<Product>>> {
         final key = event.snapshot.key ?? map['id'];
         if (key != null) map['id'] ??= key.toString();
         if (map['is_deleted'] == true) {
-          productMap.remove(key?.toString());
+          liveProductMap.remove(key?.toString());
         } else {
           final prod = ProductModel.fromJson(map);
-          productMap[prod.id] = prod;
+          liveProductMap[prod.id] = prod;
         }
-        state = AsyncValue.data(productMap.values.toList());
+        state = AsyncValue.data(_effectiveCatalog(liveProductMap));
       }
     });
 
@@ -462,8 +499,8 @@ class AllProductsNotifier extends StateNotifier<AsyncValue<List<Product>>> {
         if (key != null) map['id'] ??= key.toString();
         if (map['is_deleted'] != true) {
           final prod = ProductModel.fromJson(map);
-          productMap[prod.id] = prod;
-          state = AsyncValue.data(productMap.values.toList());
+          liveProductMap[prod.id] = prod;
+          state = AsyncValue.data(_effectiveCatalog(liveProductMap));
         }
       }
     });
@@ -472,8 +509,8 @@ class AllProductsNotifier extends StateNotifier<AsyncValue<List<Product>>> {
       if (!mounted) return;
       final key = event.snapshot.key;
       if (key != null) {
-        productMap.remove(key);
-        state = AsyncValue.data(productMap.values.toList());
+        liveProductMap.remove(key);
+        state = AsyncValue.data(_effectiveCatalog(liveProductMap));
       }
     });
   }
@@ -762,7 +799,7 @@ final customerOrdersProvider = StreamProvider<List<OrderModel>>((ref) {
   final authState = ref.watch(authProvider);
   final userId = authState.user?.uid;
 
-  if (userId == null) {
+  if (userId == null || Firebase.apps.isEmpty) {
     if (kDebugMode && AppConfig.enableDemoAuth) {
       return Stream.value(ref.watch(demoDataServiceProvider).customerOrders);
     }
@@ -793,7 +830,7 @@ final customerOrdersProvider = StreamProvider<List<OrderModel>>((ref) {
 final orderDetailProvider =
     StreamProvider.family<OrderModel?, String>((ref, orderId) {
   final authState = ref.watch(authProvider);
-  if (authState.user == null) {
+  if (authState.user == null || Firebase.apps.isEmpty) {
     if (kDebugMode && AppConfig.enableDemoAuth) {
       return Stream.value(
           ref.watch(demoDataServiceProvider).getCustomerOrderById(orderId));

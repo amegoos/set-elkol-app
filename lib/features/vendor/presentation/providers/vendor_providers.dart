@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:firebase_auth/firebase_auth.dart' as fb_auth;
+import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -18,9 +19,12 @@ import '../../../customer/presentation/providers/customer_providers.dart';
 // ── Vendor Profile ─────────────────────────────────────────────────────────────
 
 final myVendorProfileProvider = FutureProvider<Vendor?>((ref) async {
-  final auth = ref.watch(firebaseAuthProvider);
-  final userId = auth.currentUser?.uid;
-  if (userId != null) {
+  final authState = ref.watch(authProvider);
+  final userId = authState.user?.uid ??
+      (Firebase.apps.isNotEmpty
+          ? ref.read(firebaseAuthProvider).currentUser?.uid
+          : null);
+  if (userId != null && Firebase.apps.isNotEmpty) {
     try {
       final db = ref.watch(firebaseDatabaseProvider);
       final snapshot = await db.ref('vendors/$userId').get();
@@ -151,10 +155,13 @@ class VendorOrder {
 }
 
 final vendorOrdersListProvider = StreamProvider<List<VendorOrder>>((ref) {
-  final auth = ref.watch(firebaseAuthProvider);
-  final userId = auth.currentUser?.uid;
+  final authState = ref.watch(authProvider);
+  final userId = authState.user?.uid ??
+      (Firebase.apps.isNotEmpty
+          ? ref.read(firebaseAuthProvider).currentUser?.uid
+          : null);
 
-  if (userId == null) {
+  if (userId == null || Firebase.apps.isEmpty) {
     if (kDebugMode && AppConfig.enableDemoAuth) {
       return Stream.value(ref.watch(demoDataServiceProvider).vendorOrders);
     }
@@ -165,6 +172,7 @@ final vendorOrdersListProvider = StreamProvider<List<VendorOrder>>((ref) {
   final controller = StreamController<List<VendorOrder>>();
   final primaryMap = <String, VendorOrder>{};
   final secondaryMap = <String, VendorOrder>{};
+  final secondarySubs = <String, StreamSubscription<DatabaseEvent>>{};
 
   void emitMerged() {
     if (controller.isClosed) return;
@@ -200,28 +208,43 @@ final vendorOrdersListProvider = StreamProvider<List<VendorOrder>>((ref) {
   );
 
   final subIndex = db.ref('vendor_orders/$userId').onValue.listen(
-    (event) async {
-      final nextSecondary = <String, VendorOrder>{};
+    (event) {
       final val = event.snapshot.value;
+      final activeKeys = <String>{};
       if (val is Map) {
         for (final orderKey in val.keys) {
-          final idStr = orderKey.toString();
-          if (primaryMap.containsKey(idStr)) continue;
-          try {
-            final oSnap = await db.ref('orders/$idStr').get();
-            if (oSnap.exists && oSnap.value is Map) {
-              final map = Map<String, dynamic>.from(oSnap.value as Map);
-              map['id'] ??= idStr;
-              nextSecondary[idStr] = VendorOrder.fromJson(map);
-            }
-          } catch (e) {
-            debugPrint('[VendorOrdersList] Secondary order fetch error: $e');
-          }
+          activeKeys.add(orderKey.toString());
         }
       }
-      secondaryMap
-        ..clear()
-        ..addAll(nextSecondary);
+
+      // Cancel subscriptions for orders no longer present in vendor_orders/$userId
+      final removedKeys =
+          secondarySubs.keys.where((k) => !activeKeys.contains(k)).toList();
+      for (final k in removedKeys) {
+        secondarySubs.remove(k)?.cancel();
+        secondaryMap.remove(k);
+      }
+
+      // Subscribe live to each secondary (multi-vendor) order so status changes stream in real time
+      for (final idStr in activeKeys) {
+        if (secondarySubs.containsKey(idStr)) continue;
+        secondarySubs[idStr] = db.ref('orders/$idStr').onValue.listen(
+          (orderEvent) {
+            final orderVal = orderEvent.snapshot.value;
+            if (orderVal is Map) {
+              final map = Map<String, dynamic>.from(orderVal);
+              map['id'] ??= idStr;
+              secondaryMap[idStr] = VendorOrder.fromJson(map);
+            } else {
+              secondaryMap.remove(idStr);
+            }
+            emitMerged();
+          },
+          onError: (Object e) {
+            debugPrint('[VendorOrdersList] Secondary order stream error: $e');
+          },
+        );
+      }
       emitMerged();
     },
     onError: (Object e) {
@@ -233,6 +256,10 @@ final vendorOrdersListProvider = StreamProvider<List<VendorOrder>>((ref) {
   ref.onDispose(() {
     subPrimary.cancel();
     subIndex.cancel();
+    for (final s in secondarySubs.values) {
+      s.cancel();
+    }
+    secondarySubs.clear();
     controller.close();
   });
 
@@ -303,10 +330,14 @@ class VendorProductService {
       'updated_at': nowIso,
     };
 
-    try {
-      await _db?.ref('products/$productId').set(fullData);
-    } catch (e) {
-      debugPrint('[VendorProductService] addMeal RTDB error: $e');
+    if (Firebase.apps.isNotEmpty && currentUser != null && _db != null) {
+      await _db!.ref('products/$productId').set(fullData);
+    } else {
+      try {
+        await _db?.ref('products/$productId').set(fullData);
+      } catch (e) {
+        debugPrint('[VendorProductService] addMeal RTDB error: $e');
+      }
     }
 
     _demoData.addOrUpdateProduct(fullData);
@@ -490,9 +521,12 @@ final vendorProductServiceProvider = Provider<VendorProductService>((ref) {
 // ── Vendor Products ────────────────────────────────────────────────────────────
 
 final myProductsProvider = StreamProvider<List<Map<String, dynamic>>>((ref) {
-  final auth = ref.watch(firebaseAuthProvider);
-  final userId = auth.currentUser?.uid;
-  if (userId == null) {
+  final authState = ref.watch(authProvider);
+  final userId = authState.user?.uid ??
+      (Firebase.apps.isNotEmpty
+          ? ref.read(firebaseAuthProvider).currentUser?.uid
+          : null);
+  if (userId == null || Firebase.apps.isEmpty) {
     if (kDebugMode && AppConfig.enableDemoAuth) {
       return Stream.value(
         ref
@@ -571,7 +605,11 @@ class VendorEarnings {
 
 final vendorEarningsProvider = FutureProvider<VendorEarnings>((ref) async {
   final orders = await ref.watch(vendorOrdersListProvider.future);
-  final userId = ref.watch(firebaseAuthProvider).currentUser?.uid ?? '';
+  final authState = ref.watch(authProvider);
+  final userId = authState.user?.uid ??
+      (Firebase.apps.isNotEmpty
+          ? (ref.read(firebaseAuthProvider).currentUser?.uid ?? '')
+          : '');
   final settings = ref.watch(appSettingsProvider).asData?.value ?? const {};
   final commissionRate =
       (settings['commission_rate_percent'] as num?)?.toDouble() ?? 10.0;

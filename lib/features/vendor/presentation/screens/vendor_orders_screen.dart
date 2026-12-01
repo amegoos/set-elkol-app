@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -29,8 +32,14 @@ class VendorOrdersScreen extends ConsumerWidget {
           'order_id': order.id,
           'status': newStatus,
           if (note != null && note.isNotEmpty) 'note': note,
-        });
+        }).timeout(const Duration(seconds: 8));
         updatedViaFn = true;
+      } on FirebaseFunctionsException catch (e) {
+        if (e.code == 'permission-denied' ||
+            e.code == 'failed-precondition' ||
+            e.code == 'invalid-argument') {
+          throw Exception(e.message ?? e.code);
+        }
       } catch (_) {}
 
       if (!updatedViaFn) {

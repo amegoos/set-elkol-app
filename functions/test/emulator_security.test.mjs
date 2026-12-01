@@ -954,4 +954,229 @@ test("Firebase Emulator Security & Cloud Functions Suite", async (t) => {
     assert.ok(actions.has("ticket_admin_reply"), "Audit log missing ticket_admin_reply");
     assert.ok(actions.has("ticket_status_update"), "Audit log missing ticket_status_update");
   });
+
+  await t.test("ORD-E2E: Complete Customer-to-Vendor lifecycle (Cloud Functions + RTDB client fallback + multi-vendor + isolation)", async () => {
+    // Seed vendor2 kitchen & products cleanly
+    await dbRequest(`profiles/${vendor2.uid}`, "PUT", {
+      admin: true,
+      body: { id: vendor2.uid, full_name: "مطبخ ٢", role: "vendor" },
+    });
+    await dbRequest(`vendors/${vendor2.uid}`, "PUT", {
+      admin: true,
+      body: {
+        id: vendor2.uid,
+        owner_id: vendor2.uid,
+        shop_name: "مطبخ النيل",
+        delivery_fee: 15,
+        min_order_amount: 40,
+        is_verified: true,
+        is_active: true,
+      },
+    });
+    await dbRequest("products/prod_v2", "PUT", {
+      token: vendor2.token,
+      body: {
+        id: "prod_v2",
+        vendor_id: vendor2.uid,
+        name: "حمام محشي",
+        price: 220,
+        is_available: true,
+        is_deleted: false,
+      },
+    });
+
+    // A. Cloud Function single-vendor order placement + Vendor real-time query + Accept + Reject
+    const fnOrderRes = await callFunction("createOrder", customerA.token, {
+      items: [{ product_id: "prod1", quantity: 1 }],
+      delivery_type: "delivery",
+      delivery_address: { label: "المنزل", governorate: "القاهرة", area: "المعادي", street: "شارع ٩" },
+      payment_method: "cash_on_delivery",
+      customer_name: "عميل أ",
+    });
+    assert.equal(fnOrderRes.status, 200);
+    const ord1 = fnOrderRes.json.result;
+    assert.equal(ord1.vendor_id, vendor1.uid);
+    assert.equal(ord1.status, "pending");
+
+    // Vendor1 receives order via primary RTDB query (`orderBy="vendor_id"`) & secondary index (`/vendor_orders/$uid`)
+    const v1QueryUrl = `${DB_URL}/orders.json?ns=${PROJECT_ID}-default-rtdb&orderBy=${encodeURIComponent('"vendor_id"')}&equalTo=${encodeURIComponent(`"${vendor1.uid}"`)}&auth=${encodeURIComponent(vendor1.token)}`;
+    const v1OrdersRes = await fetch(v1QueryUrl);
+    assert.equal(v1OrdersRes.status, 200);
+    const v1Orders = await v1OrdersRes.json();
+    assert.ok(v1Orders && v1Orders[ord1.id], "Vendor1 primary query missing placed order");
+
+    const v1Idx = await dbRequest(`vendor_orders/${vendor1.uid}/${ord1.id}`, "GET", {
+      token: vendor1.token,
+    });
+    assert.equal(v1Idx.status, 200);
+    assert.equal(v1Idx.data.order_id, ord1.id);
+
+    const v1Notifs = await dbRequest(`notifications/${vendor1.uid}`, "GET", {
+      token: vendor1.token,
+    });
+    assert.equal(v1Notifs.status, 200);
+    assert.ok(Object.values(v1Notifs.data).some((n) => n.order_id === ord1.id));
+
+    // Vendor isolation: Vendor2 CANNOT read Vendor1's order, index, or mutate status
+    const v2QueryUrl = `${DB_URL}/orders.json?ns=${PROJECT_ID}-default-rtdb&orderBy=${encodeURIComponent('"vendor_id"')}&equalTo=${encodeURIComponent(`"${vendor2.uid}"`)}&auth=${encodeURIComponent(vendor2.token)}`;
+    const v2Orders = await (await fetch(v2QueryUrl)).json();
+    assert.ok(!v2Orders || !v2Orders[ord1.id], "Vendor2 saw Vendor1 order in query!");
+
+    assert.equal((await dbRequest(`orders/${ord1.id}`, "GET", { token: vendor2.token })).status, 401);
+    assert.equal((await dbRequest(`vendor_orders/${vendor1.uid}`, "GET", { token: vendor2.token })).status, 401);
+    assert.notEqual((await callFunction("updateOrderStatus", vendor2.token, { order_id: ord1.id, status: "accepted" })).status, 200);
+    assert.equal((await dbRequest(`orders/${ord1.id}`, "PATCH", { token: vendor2.token, body: { status: "accepted" } })).status, 401);
+
+    // Customer ownership isolation: Customer B CANNOT read or cancel Customer A's order
+    assert.equal((await dbRequest(`orders/${ord1.id}`, "GET", { token: customerB.token })).status, 401);
+    const cBQueryUrl = `${DB_URL}/orders.json?ns=${PROJECT_ID}-default-rtdb&orderBy=${encodeURIComponent('"customer_id"')}&equalTo=${encodeURIComponent(`"${customerB.uid}"`)}&auth=${encodeURIComponent(customerB.token)}`;
+    const cBOrders = await (await fetch(cBQueryUrl)).json();
+    assert.ok(!cBOrders || !cBOrders[ord1.id], "CustomerB saw CustomerA order!");
+    assert.equal((await dbRequest(`orders/${ord1.id}`, "PATCH", { token: customerB.token, body: { status: "cancelled" } })).status, 401);
+
+    // Vendor1 accepts ord1 -> Customer receives update + notification
+    const acceptRes = await callFunction("updateOrderStatus", vendor1.token, {
+      order_id: ord1.id,
+      status: "accepted",
+    });
+    assert.equal(acceptRes.status, 200);
+
+    const custTrackOrd1 = await dbRequest(`orders/${ord1.id}`, "GET", { token: customerA.token });
+    assert.equal(custTrackOrd1.status, 200);
+    assert.equal(custTrackOrd1.data.status, "accepted");
+
+    const cQueryUrl = `${DB_URL}/orders.json?ns=${PROJECT_ID}-default-rtdb&orderBy=${encodeURIComponent('"customer_id"')}&equalTo=${encodeURIComponent(`"${customerA.uid}"`)}&auth=${encodeURIComponent(customerA.token)}`;
+    const cOrders = await (await fetch(cQueryUrl)).json();
+    assert.equal(cOrders[ord1.id].status, "accepted");
+
+    // Vendor1 rejects another order -> Customer sees 'rejected'
+    const fnOrder2 = await callFunction("createOrder", customerA.token, {
+      items: [{ product_id: "prod1", quantity: 1 }],
+      delivery_type: "pickup",
+      payment_method: "cash_on_delivery",
+    });
+    assert.equal(fnOrder2.status, 200);
+    const ord2Id = fnOrder2.json.result.id;
+    const rejectRes = await callFunction("updateOrderStatus", vendor1.token, {
+      order_id: ord2Id,
+      status: "rejected",
+      note: "المطبخ مغلق مؤقتاً",
+    });
+    assert.equal(rejectRes.status, 200);
+    const custTrackOrd2 = await dbRequest(`orders/${ord2Id}`, "GET", { token: customerA.token });
+    assert.equal(custTrackOrd2.data.status, "rejected");
+    assert.equal(custTrackOrd2.data.cancel_reason, "المطبخ مغلق مؤقتاً");
+
+    // B. Exact Flutter client RTDB fallback payload (checkout_screen.dart + payment_service.dart + vendor_orders_screen.dart)
+    const fallbackOrderId = `ord_client_${Date.now()}`;
+    const nowIso = new Date().toISOString();
+    const fallbackCreate = await dbRequest(`orders/${fallbackOrderId}`, "PUT", {
+      token: customerA.token,
+      body: {
+        id: fallbackOrderId,
+        order_number: "SK-909090",
+        customer_id: customerA.uid,
+        customer_name: "عميل أ",
+        customer_phone: "01012345678",
+        vendor_id: vendor1.uid,
+        vendor_name: "مطبخ أم أحمد",
+        vendor_ids: { [vendor1.uid]: true, [vendor2.uid]: true },
+        items: [
+          {
+            product_id: "prod1",
+            product_name: "طاجن بامية",
+            vendor_id: vendor1.uid,
+            unit_price: 180,
+            quantity: 1,
+            total_price: 180,
+          },
+          {
+            product_id: "prod_v2",
+            product_name: "حمام محشي",
+            vendor_id: vendor2.uid,
+            unit_price: 220,
+            quantity: 1,
+            total_price: 220,
+          },
+        ],
+        subtotal: 400,
+        delivery_fee: 30,
+        discount_amount: 0,
+        total_amount: 430,
+        delivery_type: "delivery",
+        payment_method: "instapay",
+        payment_reference: "IP-FALLBACK-1",
+        payment_status: "awaiting_verification",
+        status: "pending",
+        order_status: "pending",
+        created_at: nowIso,
+        updated_at: nowIso,
+      },
+    });
+    assert.equal(fallbackCreate.status, 200, `Fallback order write rejected: ${JSON.stringify(fallbackCreate.data)}`);
+
+    for (const vid of [vendor1.uid, vendor2.uid]) {
+      const idxWrite = await dbRequest(`vendor_orders/${vid}/${fallbackOrderId}`, "PUT", {
+        token: customerA.token,
+        body: { order_id: fallbackOrderId, created_at: nowIso },
+      });
+      assert.equal(idxWrite.status, 200, `vendor_orders write failed for ${vid}: ${JSON.stringify(idxWrite.data)}`);
+    }
+
+    // Customer payment_service fallback update
+    const txnRes = await dbRequest(`payment_transactions/TXN_${Date.now()}`, "PUT", {
+      token: customerA.token,
+      body: {
+        id: `TXN_FB`,
+        order_id: fallbackOrderId,
+        user_id: customerA.uid,
+        amount: 430,
+        method: "instapay",
+        status: "awaiting_verification",
+      },
+    });
+    assert.equal(txnRes.status, 200);
+    const payPatch = await dbRequest(`orders/${fallbackOrderId}`, "PATCH", {
+      token: customerA.token,
+      body: {
+        payment_status: "awaiting_verification",
+        payment_reference: "IP-FALLBACK-1",
+        updated_at: new Date().toISOString(),
+      },
+    });
+    assert.equal(payPatch.status, 200, `Payment patch failed: ${JSON.stringify(payPatch.data)}`);
+
+    // Secondary vendor (vendor2) can read multi-vendor index & order, AND update status via client fallback
+    const v2IdxRead = await dbRequest(`vendor_orders/${vendor2.uid}/${fallbackOrderId}`, "GET", {
+      token: vendor2.token,
+    });
+    assert.equal(v2IdxRead.status, 200);
+    const v2OrderRead = await dbRequest(`orders/${fallbackOrderId}`, "GET", {
+      token: vendor2.token,
+    });
+    assert.equal(v2OrderRead.status, 200);
+
+    const v2AcceptFallback = await dbRequest(`orders/${fallbackOrderId}`, "PATCH", {
+      token: vendor2.token,
+      body: {
+        status: "accepted",
+        order_status: "accepted",
+        updated_at: new Date().toISOString(),
+      },
+    });
+    assert.equal(v2AcceptFallback.status, 200, `Vendor fallback accept rejected: ${JSON.stringify(v2AcceptFallback.data)}`);
+
+    // Once accepted, Customer CANNOT cancel directly via RTDB
+    const custCancelAfterAccept = await dbRequest(`orders/${fallbackOrderId}`, "PATCH", {
+      token: customerA.token,
+      body: { status: "cancelled", updated_at: new Date().toISOString() },
+    });
+    assert.equal(custCancelAfterAccept.status, 401);
+
+    // Vendor1 sees fallback status = accepted
+    const v1ReadFallback = await dbRequest(`orders/${fallbackOrderId}`, "GET", {
+      token: vendor1.token,
+    });
+    assert.equal(v1ReadFallback.data.status, "accepted");
+  });
 });

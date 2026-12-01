@@ -830,7 +830,8 @@ class AuthNotifier extends StateNotifier<AuthState> {
         final vendorSnap = await _db.ref('vendors/${user.uid}').get();
         if (!vendorSnap.exists) {
           final nowIso = DateTime.now().toIso8601String();
-          final shopName = user.displayName ?? 'مطبخ ست الكل';
+          final rawName = (user.displayName ?? '').trim();
+          final shopName = rawName.length >= 2 ? rawName : 'مطبخ ست الكل';
           await _db.ref('vendors/${user.uid}').set({
             'id': user.uid,
             'owner_id': user.uid,
@@ -877,11 +878,13 @@ class AuthNotifier extends StateNotifier<AuthState> {
         final vendorSnap = await _db.ref('vendors/${user.uid}').get();
         if (!vendorSnap.exists) {
           final nowIso = DateTime.now().toIso8601String();
+          final rawName = currentProfile.name.trim();
+          final shopName = rawName.length >= 2 ? rawName : 'مطبخ ست الكل';
           await _db.ref('vendors/${user.uid}').set({
             'id': user.uid,
             'owner_id': user.uid,
-            'shop_name': currentProfile.name,
-            'business_name': currentProfile.name,
+            'shop_name': shopName,
+            'business_name': shopName,
             'is_active': true,
             'is_verified': false,
             'created_at': nowIso,
