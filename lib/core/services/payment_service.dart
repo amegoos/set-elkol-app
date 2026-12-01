@@ -31,7 +31,8 @@ class PaymentService {
 
   PaymentService(this._db, this._auth);
 
-  /// Process payment for order via gateway or local mobile wallet confirmation
+  /// Records a client payment intent cleanly without self-verifying money on client.
+  /// Authoritative verification happens exclusively via server webhook or Admin approval.
   Future<PaymentResult> processOrderPayment({
     required String orderId,
     required double amount,
@@ -42,30 +43,28 @@ class PaymentService {
       final user = _auth.currentUser;
       if (user == null) {
         return PaymentResult(
-            success: false, errorMessage: 'المستخدم غير مسجل الدخول');
+          success: false,
+          errorMessage: 'المستخدم غير مسجل الدخول',
+        );
       }
 
       final transactionId = 'TXN_${DateTime.now().millisecondsSinceEpoch}';
+      final hasReference =
+          (paymentDetails?['reference']?.toString().trim().isNotEmpty ?? false);
+      final status = gateway == PaymentGatewayType.cash
+          ? 'pending'
+          : (hasReference ? 'awaiting_verification' : 'pending');
 
-      String status = 'pending';
-      if (gateway == PaymentGatewayType.cash) {
-        status = 'pending'; // Paid upon delivery
-      } else if (gateway == PaymentGatewayType.card) {
-        status = 'paid';
-      } else if (gateway == PaymentGatewayType.instapay ||
-          gateway == PaymentGatewayType.vodafoneCash) {
-        status =
-            'pending'; // Pending verification of reference number / receipt
-      }
-
-      // Store payment record in Firebase RTDB `/payment_transactions/{transactionId}`
       await _db.ref('payment_transactions/$transactionId').set({
+        'id': transactionId,
         'order_id': orderId,
         'user_id': user.uid,
         'amount': amount,
+        'method': gateway.name,
         'gateway': gateway.name,
         'transaction_id': transactionId,
         'status': status,
+        'created_at': DateTime.now().toIso8601String(),
         'payload': {
           'gateway_type': gateway.name,
           'details': paymentDetails ?? {},
@@ -73,9 +72,10 @@ class PaymentService {
         },
       });
 
-      // Update payment_status on the order
       await _db.ref('orders/$orderId').update({
         'payment_status': status,
+        if (hasReference)
+          'payment_reference': paymentDetails!['reference'].toString().trim(),
         'updated_at': DateTime.now().toIso8601String(),
       });
 
@@ -87,7 +87,7 @@ class PaymentService {
     } catch (e) {
       return PaymentResult(
         success: false,
-        errorMessage: 'فشل في تسجيل وتأكيد العملية: $e',
+        errorMessage: 'فشل في تسجيل بيانات العملية: $e',
       );
     }
   }

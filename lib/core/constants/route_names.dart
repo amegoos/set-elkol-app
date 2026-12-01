@@ -16,6 +16,8 @@ abstract final class RouteNames {
   static const String loginCallback = '/login-callback';
   static const String phoneLogin = '/phone-login';
   static const String phoneOtp = '/phone-otp';
+  static const String resolvingRole = '/resolving-role';
+  static const String accessDenied = '/access-denied';
 
   // ── Customer Shell ────────────────────────────────────────────────────────
   static const String customerHome = '/home';
@@ -33,6 +35,7 @@ abstract final class RouteNames {
   static const String addresses = '/profile/addresses';
   static const String addAddress = '/profile/addresses/add';
   static const String support = '/support';
+  static const String supportTicket = '/support/ticket/:ticketId';
   static const String legal = '/legal';
   static const String rateReview = '/rate/:orderId';
 

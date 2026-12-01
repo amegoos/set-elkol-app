@@ -32,12 +32,12 @@
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
-        android:usesCleartextTraffic="true">
+        android:networkSecurityConfig="@xml/network_security_config">
 
-        <!-- Google Maps & Location API Key -->
+        <!-- Google Maps API Key (injected via Gradle manifestPlaceholders / local.properties) -->
         <meta-data
             android:name="com.google.android.geo.API_KEY"
-            android:value="AIzaSyBSQU9laolanFJ20jWOkm1geVkwz2vsAsU" />
+            android:value="${MAPS_API_KEY}" />
 
         <!-- Use Skia backend for full OpenGLES compatibility on all devices and emulators -->
         <meta-data
@@ -63,14 +63,12 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
 
-            <!-- Deep link for Supabase OAuth callback (Google sign-in redirect) -->
+            <!-- App deep link handler -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <category android:name="android.intent.category.BROWSABLE"/>
-                <data
-                    android:scheme="io.supabase.setelkol"
-                    android:host="login-callback"/>
+                <data android:scheme="com.setelkol.app"/>
             </intent-filter>
         </activity>
 

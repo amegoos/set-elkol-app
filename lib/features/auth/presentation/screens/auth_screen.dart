@@ -3,13 +3,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../../core/constants/route_names.dart';
+import '../../../../core/localization/app_localizations.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_typography.dart';
 import '../../../../core/theme/app_radius.dart';
+import '../../../../core/theme/theme_provider.dart';
 import '../../../../core/widgets/app_button.dart';
 import '../../../../core/widgets/app_text_field.dart';
 import '../../../../core/extensions/build_context_ext.dart';
-import '../../../../core/domain/entities/user_profile.dart';
 import '../providers/auth_provider.dart';
 
 class AuthScreen extends ConsumerStatefulWidget {
@@ -155,16 +156,16 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
     try {
       final result = await ref.read(authProvider.notifier).signInWithGoogle();
       if (!mounted) return;
-      if (result == 'requires_google_email') {
-        _showSocialEmailDialog(isApple: false);
-      } else if (result != null) {
+      if (result != null) {
         setState(() => _loginError = result);
         context.showSnack(result, isError: true);
       }
       // On success, navigation handled by router redirect
     } catch (e) {
       if (mounted) {
-        _showSocialEmailDialog(isApple: false);
+        const msg = 'تعذر تسجيل الدخول عبر Google. يرجى المحاولة مرة أخرى';
+        setState(() => _loginError = msg);
+        context.showSnack(msg, isError: true);
       }
     } finally {
       if (mounted) {
@@ -185,125 +186,21 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
     try {
       final result = await ref.read(authProvider.notifier).signInWithApple();
       if (!mounted) return;
-      if (result == 'requires_apple_email') {
-        _showSocialEmailDialog(isApple: true);
-      } else if (result != null) {
+      if (result != null) {
         setState(() => _loginError = result);
         context.showSnack(result, isError: true);
       }
     } catch (e) {
       if (mounted) {
-        _showSocialEmailDialog(isApple: true);
+        const msg = 'تعذر تسجيل الدخول عبر Apple. يرجى المحاولة مرة أخرى';
+        setState(() => _loginError = msg);
+        context.showSnack(msg, isError: true);
       }
     } finally {
       if (mounted) {
         setState(() => _isLoading = false);
       }
     }
-  }
-
-  void _showSocialEmailDialog({required bool isApple}) {
-    final emailCtrl = TextEditingController();
-    final formKey = GlobalKey<FormState>();
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: isDark ? const Color(0xFF1E1E2E) : Colors.white,
-        shape: RoundedRectangleBorder(borderRadius: AppRadius.card),
-        title: Row(
-          children: [
-            Icon(
-              isApple ? Icons.apple : Icons.g_mobiledata,
-              color: isApple ? (isDark ? Colors.white : Colors.black) : Colors.blue,
-              size: 28,
-            ),
-            const SizedBox(width: 8),
-            Text(
-              isApple
-                  ? 'تسجيل الدخول عبر Apple'
-                  : 'تسجيل الدخول عبر Google',
-              style: AppTypography.titleMedium.copyWith(
-                fontWeight: FontWeight.bold,
-                color: isDark ? Colors.white : AppColors.textPrimary,
-              ),
-            ),
-          ],
-        ),
-        content: Form(
-          key: formKey,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                isApple
-                    ? 'أدخل بريدك الإلكتروني (iCloud أو Apple ID) للمتابعة وتفعيل حسابك فوراً:'
-                    : 'أدخل بريد Gmail الخاص بك للمتابعة وتفعيل حسابك فوراً:',
-                style: AppTypography.bodyMedium.copyWith(
-                  color: isDark ? Colors.white70 : AppColors.textSecondary,
-                ),
-              ),
-              const SizedBox(height: 16),
-              AppTextField(
-                controller: emailCtrl,
-                label: 'البريد الإلكتروني',
-                hint: isApple ? 'your_name@icloud.com' : 'your_name@gmail.com',
-                keyboardType: TextInputType.emailAddress,
-                validator: (v) {
-                  if (v == null || v.trim().isEmpty) {
-                    return 'يرجى إدخال البريد الإلكتروني';
-                  }
-                  if (!v.contains('@')) {
-                    return 'بريد إلكتروني غير صالح';
-                  }
-                  return null;
-                },
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: Text(
-              'إلغاء',
-              style: TextStyle(color: isDark ? Colors.white70 : AppColors.textSecondary),
-            ),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              if (!formKey.currentState!.validate()) return;
-              final email = emailCtrl.text.trim();
-              Navigator.of(ctx).pop();
-
-              setState(() => _isLoading = true);
-              try {
-                await ref.read(authProvider.notifier).signInWithGoogleEmail(
-                      email,
-                      displayName: isApple ? 'مستخدم Apple' : 'مستخدم Google',
-                    );
-                if (mounted) {
-                  context.showSnack('مرحباً بك! تم تسجيل الدخول بنجاح');
-                }
-              } catch (e) {
-                if (mounted) {
-                  context.showSnack('تعذر تسجيل الدخول: $e', isError: true);
-                }
-              } finally {
-                if (mounted) setState(() => _isLoading = false);
-              }
-            },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: isApple ? (isDark ? Colors.white24 : Colors.black) : AppColors.primary,
-              foregroundColor: Colors.white,
-            ),
-            child: const Text('متابعة'),
-          ),
-        ],
-      ),
-    );
   }
 
   void _showEmailConfirmDialog() {
@@ -344,10 +241,13 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
   @override
   Widget build(BuildContext context) {
     final mediaQuery = MediaQuery.of(context);
-    final headerHeight = mediaQuery.size.height * 0.38;
+    final headerHeight = mediaQuery.size.height * 0.36;
+    final locale = ref.watch(localeProvider);
+    final isAr = locale.languageCode == 'ar';
+    final isDark = context.isDark;
 
     return Scaffold(
-      backgroundColor: AppColors.background,
+      backgroundColor: context.scaffoldBg,
       body: SingleChildScrollView(
         child: Column(
           children: [
@@ -389,20 +289,72 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 14, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withOpacity(0.4),
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                        child: Text(
-                          'ست الكل 🍲',
-                          style: AppTypography.titleMedium.copyWith(
-                            color: Colors.white,
-                            fontWeight: FontWeight.w800,
+                      Flexible(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withOpacity(0.4),
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: Text(
+                            context.tr('ست الكل 🍲', 'Set El Kol 🍲'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTypography.titleMedium.copyWith(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w800,
+                            ),
                           ),
                         ),
+                      ),
+                      const SizedBox(width: 8),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          InkWell(
+                            borderRadius: BorderRadius.circular(20),
+                            onTap: () => ref
+                                .read(localeProvider.notifier)
+                                .toggleLocale(),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 6),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.45),
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              child: Text(
+                                isAr ? 'EN' : 'عربي',
+                                style: AppTypography.labelSmall.copyWith(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          InkWell(
+                            borderRadius: BorderRadius.circular(20),
+                            onTap: () => ref
+                                .read(themeModeProvider.notifier)
+                                .toggleTheme(),
+                            child: Container(
+                              padding: const EdgeInsets.all(6),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.45),
+                                shape: BoxShape.circle,
+                              ),
+                              child: Icon(
+                                isDark
+                                    ? Icons.light_mode_rounded
+                                    : Icons.dark_mode_rounded,
+                                color: Colors.white,
+                                size: 18,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
@@ -417,12 +369,14 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
               padding: const EdgeInsets.symmetric(horizontal: 24),
               child: Column(
                 children: [
-                  // Tab Switcher (Sign In | Sign Up matching Image 1)
+                  // Tab Switcher (Sign In | Sign Up)
                   TabBar(
                     controller: _tabController,
-                    labelColor: AppColors.primaryDark,
-                    unselectedLabelColor: AppColors.textHint,
-                    indicatorColor: AppColors.primaryDark,
+                    labelColor:
+                        isDark ? AppColors.primaryLight : AppColors.primaryDark,
+                    unselectedLabelColor: context.textMuted,
+                    indicatorColor:
+                        isDark ? AppColors.primaryLight : AppColors.primaryDark,
                     indicatorWeight: 3,
                     indicatorSize: TabBarIndicatorSize.label,
                     labelStyle: AppTypography.titleLarge.copyWith(
@@ -431,9 +385,9 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                     unselectedLabelStyle: AppTypography.titleMedium.copyWith(
                       fontWeight: FontWeight.w600,
                     ),
-                    tabs: const [
-                      Tab(text: 'تسجيل الدخول'),
-                      Tab(text: 'إنشاء حساب'),
+                    tabs: [
+                      Tab(text: context.tr('تسجيل الدخول', 'Sign In')),
+                      Tab(text: context.tr('إنشاء حساب', 'Sign Up')),
                     ],
                   ),
 
@@ -844,9 +798,9 @@ class _OrDivider extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12),
           child: Text(
-            'أو',
+            context.tr('أو', 'or'),
             style: AppTypography.bodySmall
-                .copyWith(color: AppColors.textSecondary),
+                .copyWith(color: context.textSecondary),
           ),
         ),
         const Expanded(child: Divider()),
@@ -865,27 +819,24 @@ class _GoogleButton extends StatelessWidget {
     return OutlinedButton(
       onPressed: isLoading ? null : onPressed,
       style: OutlinedButton.styleFrom(
-        foregroundColor: AppColors.textPrimary,
-        side: const BorderSide(color: AppColors.inputBorder),
+        foregroundColor: context.textPrimary,
+        side: BorderSide(color: context.borderCol),
         minimumSize: const Size(double.infinity, 50),
         shape: RoundedRectangleBorder(borderRadius: AppRadius.button),
       ),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Container(
-            width: 20,
-            height: 20,
-            decoration: const BoxDecoration(
-              color: Colors.transparent,
+          const Icon(Icons.g_mobiledata, color: Colors.blue, size: 24),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              context.tr('المتابعة مع Google', 'Continue with Google'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style:
+                  AppTypography.labelLarge.copyWith(color: context.textPrimary),
             ),
-            child: const Icon(Icons.g_mobiledata, color: Colors.blue, size: 24),
-          ),
-          const SizedBox(width: 10),
-          Text(
-            'المتابعة مع Google',
-            style:
-                AppTypography.labelLarge.copyWith(color: AppColors.textPrimary),
           ),
         ],
       ),
@@ -903,8 +854,8 @@ class _PhoneButton extends StatelessWidget {
     return OutlinedButton(
       onPressed: isLoading ? null : onPressed,
       style: OutlinedButton.styleFrom(
-        foregroundColor: AppColors.textPrimary,
-        side: const BorderSide(color: AppColors.inputBorder),
+        foregroundColor: context.textPrimary,
+        side: BorderSide(color: context.borderCol),
         minimumSize: const Size(double.infinity, 50),
         shape: RoundedRectangleBorder(borderRadius: AppRadius.button),
       ),
@@ -916,11 +867,15 @@ class _PhoneButton extends StatelessWidget {
             color: AppColors.primary,
             size: 22,
           ),
-          const SizedBox(width: 10),
-          Text(
-            'المتابعة برقم الموبايل',
-            style:
-                AppTypography.labelLarge.copyWith(color: AppColors.textPrimary),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              context.tr('المتابعة برقم الموبايل', 'Continue with Mobile'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style:
+                  AppTypography.labelLarge.copyWith(color: context.textPrimary),
+            ),
           ),
         ],
       ),
@@ -938,8 +893,8 @@ class _AppleButton extends StatelessWidget {
     return ElevatedButton(
       onPressed: isLoading ? null : onPressed,
       style: ElevatedButton.styleFrom(
-        backgroundColor: Colors.black,
-        foregroundColor: Colors.white,
+        backgroundColor: context.isDark ? Colors.white : Colors.black,
+        foregroundColor: context.isDark ? Colors.black : Colors.white,
         minimumSize: const Size(double.infinity, 50),
         shape: RoundedRectangleBorder(borderRadius: AppRadius.button),
         elevation: 0,
@@ -947,13 +902,21 @@ class _AppleButton extends StatelessWidget {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          const Icon(Icons.apple, color: Colors.white, size: 24),
-          const SizedBox(width: 10),
-          Text(
-            'المتابعة مع Apple',
-            style: AppTypography.labelLarge.copyWith(
-              color: Colors.white,
-              fontWeight: FontWeight.w700,
+          Icon(
+            Icons.apple,
+            color: context.isDark ? Colors.black : Colors.white,
+            size: 24,
+          ),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              context.tr('المتابعة مع Apple', 'Continue with Apple'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppTypography.labelLarge.copyWith(
+                color: context.isDark ? Colors.black : Colors.white,
+                fontWeight: FontWeight.w700,
+              ),
             ),
           ),
         ],

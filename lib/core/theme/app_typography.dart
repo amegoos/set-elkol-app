@@ -128,4 +128,12 @@ abstract final class AppTypography {
     height: 1.25,
     letterSpacing: 0.3,
   );
+
+  static const TextStyle priceTag = TextStyle(
+    fontFamily: _fontFamily,
+    fontSize: 15,
+    fontWeight: FontWeight.w700,
+    height: 1.3,
+    color: Color(0xFFD63384),
+  );
 }

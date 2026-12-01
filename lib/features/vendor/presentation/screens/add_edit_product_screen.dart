@@ -455,7 +455,7 @@ class _AddEditProductScreenState extends ConsumerState<AddEditProductScreen> {
     }
 
     return Scaffold(
-      backgroundColor: AppColors.background,
+      backgroundColor: context.scaffoldBg,
       appBar: AppBar(
         title: Text(isEditing ? 'تعديل الأكلة' : 'إضافة أكلة بيتي جديدة'),
         centerTitle: true,
@@ -500,7 +500,7 @@ class _AddEditProductScreenState extends ConsumerState<AddEditProductScreen> {
                       prefixIcon: const Icon(Icons.category_outlined, size: 20),
                       border: OutlineInputBorder(borderRadius: AppRadius.input),
                       filled: true,
-                      fillColor: AppColors.surface,
+                      fillColor: context.inputBg,
                     ),
                     child: DropdownButtonHideUnderline(
                       child: DropdownButton<String>(
@@ -765,11 +765,15 @@ class _AddEditProductScreenState extends ConsumerState<AddEditProductScreen> {
             children: [
               Icon(icon, color: AppColors.primary, size: 20),
               const SizedBox(width: 8),
-              Text(
-                title,
-                style: AppTypography.titleMedium.copyWith(
-                  fontWeight: FontWeight.bold,
-                  color: isDark ? Colors.white : AppColors.textPrimary,
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTypography.titleMedium.copyWith(
+                    fontWeight: FontWeight.bold,
+                    color: isDark ? Colors.white : AppColors.textPrimary,
+                  ),
                 ),
               ),
             ],
@@ -942,10 +946,12 @@ class _AddEditProductScreenState extends ConsumerState<AddEditProductScreen> {
           children: [
             const Icon(Icons.auto_awesome, color: AppColors.accent, size: 18),
             const SizedBox(width: 6),
-            Text(
-              'أو اختاري من أكلات ست الكل الجاهزة (صور وأسعار حقيقية):',
-              style: AppTypography.labelLarge.copyWith(
-                  fontWeight: FontWeight.bold, color: AppColors.textPrimary),
+            Expanded(
+              child: Text(
+                'أو اختاري من أكلات ست الكل الجاهزة (صور وأسعار حقيقية):',
+                style: AppTypography.labelLarge.copyWith(
+                    fontWeight: FontWeight.bold, color: context.textPrimary),
+              ),
             ),
           ],
         ),
@@ -965,11 +971,11 @@ class _AddEditProductScreenState extends ConsumerState<AddEditProductScreen> {
                   width: 115,
                   margin: const EdgeInsets.only(left: 10),
                   decoration: BoxDecoration(
-                    color: AppColors.surface,
+                    color: context.cardBg,
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(
                       color:
-                          isSelected ? AppColors.primary : AppColors.cardBorder,
+                          isSelected ? AppColors.primary : context.borderCol,
                       width: isSelected ? 2.5 : 1,
                     ),
                     boxShadow: [
@@ -1024,17 +1030,19 @@ class _AddEditProductScreenState extends ConsumerState<AddEditProductScreen> {
                             ),
                             Text(
                               preset.title,
-                              style: const TextStyle(
-                                  fontSize: 10, fontWeight: FontWeight.w600),
+                              style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w600,
+                                  color: context.textPrimary),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                             ),
                             Text(
                               '${preset.suggestedPrice.toStringAsFixed(0)} ج.م',
-                              style: const TextStyle(
+                              style: TextStyle(
                                   fontSize: 10,
                                   fontWeight: FontWeight.bold,
-                                  color: AppColors.textPrimary),
+                                  color: context.textPrimary),
                             ),
                           ],
                         ),

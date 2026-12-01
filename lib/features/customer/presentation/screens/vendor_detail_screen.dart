@@ -1,13 +1,15 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_rating_bar/flutter_rating_bar.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import '../../../../core/domain/entities/product.dart';
+
+import '../../../../core/extensions/build_context_ext.dart';
+import '../../../../core/services/location_service.dart';
 import '../../../../core/theme/app_colors.dart';
-import '../../../../core/theme/app_typography.dart';
 import '../../../../core/theme/app_radius.dart';
+import '../../../../core/theme/app_typography.dart';
 import '../../../../core/widgets/app_loading.dart';
 import '../../../../core/widgets/app_smart_image.dart';
+import '../providers/address_providers.dart';
 import '../providers/customer_providers.dart';
 
 class VendorDetailScreen extends ConsumerWidget {
@@ -16,24 +18,53 @@ class VendorDetailScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final vendor = ref.watch(vendorDetailProvider(vendorId));
-    final products = ref.watch(vendorProductsProvider(vendorId));
+    final vendorAsync = ref.watch(vendorDetailProvider(vendorId));
+    final productsAsync = ref.watch(vendorProductsProvider(vendorId));
+    final activeAddress = ref.watch(activeDeliveryAddressProvider);
+    final locService = ref.watch(locationServiceProvider);
 
     return Scaffold(
-      backgroundColor: AppColors.background,
-      body: vendor.when(
-        data: (v) {
-          if (v == null) return const Center(child: Text('لم يُوجد البائع'));
+      backgroundColor: context.scaffoldBg,
+      body: vendorAsync.when(
+        loading: () => const AppLoadingSpinner(),
+        error: (e, _) => AppErrorWidget(
+          message: context.tr(
+            'تعذر تحميل بيانات المطبخ',
+            'Failed to load kitchen details',
+          ),
+        ),
+        data: (vendor) {
+          if (vendor == null) {
+            return AppEmptyWidget(
+              message: context.tr('المطبخ غير موجود', 'Kitchen not found'),
+            );
+          }
+
+          double? distKm;
+          bool? inZone;
+          if (vendor.latitude != null &&
+              vendor.longitude != null &&
+              activeAddress?.latitude != null &&
+              activeAddress?.longitude != null) {
+            distKm = locService.distanceKm(
+              vendor.latitude!,
+              vendor.longitude!,
+              activeAddress!.latitude!,
+              activeAddress.longitude!,
+            );
+            inZone = distKm <= (vendor.deliveryRadiusKm ?? 15.0);
+          }
+
           return CustomScrollView(
             slivers: [
               SliverAppBar(
-                expandedHeight: 200,
+                expandedHeight: 210,
                 pinned: true,
+                title: Text(vendor.name),
                 flexibleSpace: FlexibleSpaceBar(
                   background: AppSmartImage(
-                    imageUrl: v.logoUrl,
+                    imageUrl: vendor.coverUrl ?? vendor.logoUrl ?? '',
                     fit: BoxFit.cover,
-                    fallbackIcon: Icons.store,
                   ),
                 ),
               ),
@@ -43,121 +74,260 @@ class VendorDetailScreen extends ConsumerWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(v.name, style: AppTypography.headlineMedium),
-                      const SizedBox(height: 8),
-                      if (v.description != null)
-                        Text(
-                          v.description!,
-                          style: AppTypography.bodyMedium.copyWith(
-                            color: AppColors.textSecondary,
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              vendor.name,
+                              style: AppTypography.headlineSmall
+                                  .copyWith(color: context.textPrimary),
+                            ),
                           ),
+                          if (vendor.isVerified == true)
+                            const Padding(
+                              padding: EdgeInsetsDirectional.only(start: 6),
+                              child: Icon(Icons.verified_rounded,
+                                  color: Colors.blue, size: 22),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      if (vendor.description != null &&
+                          vendor.description!.isNotEmpty)
+                        Text(
+                          vendor.description!,
+                          style: AppTypography.bodyMedium
+                              .copyWith(color: context.textSecondary),
                         ),
                       const SizedBox(height: 12),
-                      Row(
+
+                      // Kitchen operational banners
+                      if (!vendor.isActive)
+                        _BannerNote(
+                          icon: Icons.block_rounded,
+                          text: context.tr(
+                            'هذا المطبخ موقوف مؤقتاً من الإدارة',
+                            'This kitchen is currently suspended',
+                          ),
+                          color: AppColors.error,
+                        )
+                      else if (!vendor.isOpen)
+                        _BannerNote(
+                          icon: Icons.nightlight_round,
+                          text: context.tr(
+                            'المطبخ مغلق حالياً لاستقبال الطلبات',
+                            'Kitchen is currently closed',
+                          ),
+                          color: AppColors.warning,
+                        ),
+
+                      if (inZone == false)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: _BannerNote(
+                            icon: Icons.location_off_outlined,
+                            text: context.tr(
+                              'عنوانك يبعد $distKm كم عن نطاق توصيل المطبخ (${vendor.deliveryRadiusKm ?? 15} كم). يمكنك الاستلام من المطبخ.',
+                              'Your address ($distKm km) is outside delivery zone (${vendor.deliveryRadiusKm ?? 15} km). Pickup may still be available.',
+                            ),
+                            color: AppColors.warning,
+                          ),
+                        ),
+
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
                         children: [
-                          if (v.rating != null && v.rating! > 0) ...[
-                            RatingBarIndicator(
-                              rating: v.rating!,
-                              itemSize: 16,
-                              itemBuilder: (_, __) => const Icon(
-                                Icons.star,
-                                color: AppColors.starActive,
+                          if (vendor.rating != null && vendor.rating! > 0)
+                            _InfoPill(
+                              icon: Icons.star_rounded,
+                              label: vendor.rating!.toStringAsFixed(1),
+                              color: AppColors.starActive,
+                            ),
+                          if (vendor.deliveryFee != null)
+                            _InfoPill(
+                              icon: Icons.delivery_dining_rounded,
+                              label: context.tr(
+                                'توصيل ${vendor.deliveryFee!.toStringAsFixed(0)} ج.م',
+                                'Delivery ${vendor.deliveryFee!.toStringAsFixed(0)} EGP',
                               ),
+                              color: AppColors.primary,
                             ),
-                            const SizedBox(width: 6),
-                            Text(
-                              '${v.rating!.toStringAsFixed(1)} (${v.totalReviews ?? 0})',
-                              style: AppTypography.labelMedium,
+                          if (vendor.openTime != null && vendor.closeTime != null)
+                            _InfoPill(
+                              icon: Icons.schedule_rounded,
+                              label: '${vendor.openTime} - ${vendor.closeTime}',
+                              color: AppColors.accent,
                             ),
-                            const SizedBox(width: 12),
-                          ],
-                          if (v.area != null)
-                            Row(
-                              children: [
-                                const Icon(Icons.location_on_outlined,
-                                    size: 14, color: AppColors.textSecondary),
-                                Text(
-                                  v.area!,
-                                  style: AppTypography.bodySmall
-                                      .copyWith(color: AppColors.textSecondary),
-                                ),
-                              ],
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          if (v.offersDelivery && v.deliveryFee != null)
-                            _InfoChip(
-                              label:
-                                  'توصيل ${v.deliveryFee!.toStringAsFixed(0)} ج.م',
-                              icon: Icons.delivery_dining,
+                          if (distKm != null)
+                            _InfoPill(
+                              icon: Icons.place_outlined,
+                              label: context.tr('$distKm كم', '$distKm km'),
                               color: AppColors.deliveryBadge,
                             ),
-                          const SizedBox(width: 8),
-                          if (v.offersPickup)
-                            const _InfoChip(
-                              label: 'استلام ذاتي',
-                              icon: Icons.store_mall_directory_outlined,
-                              color: AppColors.pickupBadge,
-                            ),
                         ],
                       ),
+
+                      const SizedBox(height: 20),
+                      Text(
+                        context.tr('قائمة الأكلات', 'Kitchen Menu'),
+                        style: AppTypography.titleMedium
+                            .copyWith(color: context.textPrimary),
+                      ),
+                      const SizedBox(height: 10),
                     ],
                   ),
                 ),
               ),
-              SliverPadding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-                sliver: products.when(
-                  data: (ps) => SliverList(
-                    delegate: SliverChildBuilderDelegate(
-                      (_, i) => _ProductListItem(product: ps[i]),
-                      childCount: ps.length,
-                    ),
-                  ),
-                  loading: () =>
-                      const SliverToBoxAdapter(child: AppLoadingSpinner()),
-                  error: (e, _) => SliverToBoxAdapter(
-                    child: AppErrorWidget(message: 'تعذر تحميل المنتجات'),
+              productsAsync.when(
+                loading: () => const SliverToBoxAdapter(
+                  child: Padding(
+                    padding: EdgeInsets.all(24),
+                    child: AppLoadingSpinner(),
                   ),
                 ),
+                error: (e, _) => const SliverToBoxAdapter(child: SizedBox()),
+                data: (products) {
+                  if (products.isEmpty) {
+                    return SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: AppEmptyWidget(
+                          message: context.tr(
+                            'لا توجد وجبات متاحة حالياً في هذا المطبخ',
+                            'No meals currently available in this kitchen',
+                          ),
+                        ),
+                      ),
+                    );
+                  }
+                  return SliverList.builder(
+                    itemCount: products.length,
+                    itemBuilder: (_, idx) {
+                      final product = products[idx];
+                      final canOrder =
+                          vendor.isActive && vendor.isOpen && product.inStock;
+                      return Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                        child: InkWell(
+                          borderRadius: AppRadius.card,
+                          onTap: () => context.push(
+                            '/home/vendor/${vendor.id}/product/${product.id}',
+                          ),
+                          child: Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: context.cardBg,
+                              borderRadius: AppRadius.card,
+                              border: Border.all(color: context.borderCol),
+                            ),
+                            child: Row(
+                              children: [
+                                ClipRRect(
+                                  borderRadius: AppRadius.medium,
+                                  child: AppSmartImage(
+                                    imageUrl: product.imageUrl ?? '',
+                                    width: 76,
+                                    height: 76,
+                                    fit: BoxFit.cover,
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        context.isAr
+                                            ? product.name
+                                            : (product.nameEn ?? product.name),
+                                        style: AppTypography.titleSmall
+                                            .copyWith(color: context.textPrimary),
+                                      ),
+                                      if (product.description != null)
+                                        Text(
+                                          product.description!,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: AppTypography.bodySmall.copyWith(
+                                              color: context.textSecondary),
+                                        ),
+                                      const SizedBox(height: 6),
+                                      Text(
+                                        '${product.effectivePrice.toStringAsFixed(0)} ${context.tr('ج.م', 'EGP')}',
+                                        style: AppTypography.priceTag,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                IconButton(
+                                  onPressed: canOrder
+                                      ? () {
+                                          ref
+                                              .read(cartProvider.notifier)
+                                              .addItem(product);
+                                          context.showSnack(context.tr(
+                                            'تمت الإضافة للسلة',
+                                            'Added to cart',
+                                          ));
+                                        }
+                                      : null,
+                                  icon: Icon(
+                                    Icons.add_shopping_cart_rounded,
+                                    color: canOrder
+                                        ? AppColors.primary
+                                        : context.textMuted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  );
+                },
               ),
+              const SliverToBoxAdapter(child: SizedBox(height: 24)),
             ],
           );
         },
-        loading: () => const AppLoadingSpinner(),
-        error: (e, _) => AppErrorWidget(message: e.toString()),
       ),
     );
   }
 }
 
-class _InfoChip extends StatelessWidget {
-  const _InfoChip(
-      {required this.label, required this.icon, required this.color});
-  final String label;
+class _BannerNote extends StatelessWidget {
+  const _BannerNote({
+    required this.icon,
+    required this.text,
+    required this.color,
+  });
+
   final IconData icon;
+  final String text;
   final Color color;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: color.withOpacity(0.1),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: color.withOpacity(0.3)),
+        color: color.withValues(alpha: 0.12),
+        borderRadius: AppRadius.medium,
+        border: Border.all(color: color.withValues(alpha: 0.3)),
       ),
       child: Row(
-        mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 14, color: color),
-          const SizedBox(width: 4),
-          Text(
-            label,
-            style: AppTypography.labelSmall.copyWith(color: color),
+          Icon(icon, color: color, size: 18),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              text,
+              style: AppTypography.bodySmall.copyWith(color: context.textPrimary),
+            ),
           ),
         ],
       ),
@@ -165,87 +335,38 @@ class _InfoChip extends StatelessWidget {
   }
 }
 
-class _ProductListItem extends ConsumerWidget {
-  const _ProductListItem({required this.product});
-  final Product product;
+class _InfoPill extends StatelessWidget {
+  const _InfoPill({
+    required this.icon,
+    required this.label,
+    required this.color,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color color;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    return GestureDetector(
-      onTap: () => context
-          .push('/home/vendor/${product.vendorId}/product/${product.id}'),
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 12),
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: AppColors.surface,
-          borderRadius: AppRadius.card,
-          border: Border.all(color: AppColors.cardBorder),
-        ),
-        child: Row(
-          children: [
-            AppSmartImage(
-              imageUrl: product.imageUrl,
-              width: 80,
-              height: 80,
-              fit: BoxFit.cover,
-              borderRadius: BorderRadius.circular(10),
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: AppRadius.chip,
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 15, color: color),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: AppTypography.labelSmall.copyWith(
+              color: context.textPrimary,
+              fontWeight: FontWeight.w600,
             ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(product.name, style: AppTypography.titleSmall),
-                  if (product.description != null) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      product.description!,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppTypography.bodySmall
-                          .copyWith(color: AppColors.textSecondary),
-                    ),
-                  ],
-                  const SizedBox(height: 8),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        '${product.price.toStringAsFixed(0)} ج.م',
-                        style: AppTypography.titleSmall
-                            .copyWith(color: AppColors.primary),
-                      ),
-                      GestureDetector(
-                        onTap: () {
-                          ref.read(cartProvider.notifier).addItem(product);
-                          ScaffoldMessenger.of(context).hideCurrentSnackBar();
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content:
-                                  Text('تمت إضافة ${product.name} للسلة 🛒'),
-                              duration: const Duration(seconds: 2),
-                              behavior: SnackBarBehavior.floating,
-                            ),
-                          );
-                        },
-                        child: Container(
-                          padding: const EdgeInsets.all(6),
-                          decoration: BoxDecoration(
-                            color: AppColors.primary,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: const Icon(Icons.add,
-                              color: Colors.white, size: 18),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

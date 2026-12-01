@@ -1,42 +1,228 @@
 {
   "rules": {
-    "products": {
-      ".read": true,
-      "$productId": {
-        // Only authenticated users can write:
-        // 1. Admin can write/edit/delete any product.
-        // 2. If new product, vendor_id must match authenticated user's uid.
-        // 3. If existing product, existing vendor_id must match authenticated user's uid.
-        ".write": "auth != null && (root.child('profiles').child(auth.uid).child('is_admin').val() === true || (data.exists() ? data.child('vendor_id').val() === auth.uid : newData.child('vendor_id').val() === auth.uid))",
-        ".validate": "newData.hasChildren(['name', 'price', 'vendor_id']) && newData.child('name').isString() && newData.child('price').isNumber() && newData.child('price').val() > 0"
-      }
-    },
-    "orders": {
-      ".read": "auth != null",
-      "$orderId": {
-        ".write": "auth != null"
-      }
-    },
-    "profiles": {
+    ".read": false,
+    ".write": false,
+
+    "admins": {
+      ".read": "auth != null && (auth.token.admin === true || root.child('admins').child(auth.uid).val() === true)",
       "$uid": {
-        ".read": true,
-        // Regular users can only write their own profile, but CANNOT self-grant admin rights
-        ".write": "auth != null && (auth.uid === $uid || root.child('profiles').child(auth.uid).child('is_admin').val() === true)",
+        ".read": "auth != null && (auth.uid === $uid || auth.token.admin === true || root.child('admins').child(auth.uid).val() === true)",
+        ".write": false
+      }
+    },
+
+    "profiles": {
+      ".read": "auth != null && (auth.token.admin === true || root.child('admins').child(auth.uid).val() === true)",
+      "$uid": {
+        ".read": "auth != null && (auth.uid === $uid || auth.token.admin === true || root.child('admins').child(auth.uid).val() === true)",
+        ".write": "auth != null && ((auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || (auth.uid === $uid && data.child('is_suspended').val() !== true && (!newData.exists() || !newData.child('is_suspended').exists() || newData.child('is_suspended').val() === false)))",
+        ".validate": "newData.hasChildren(['full_name']) && newData.child('full_name').isString() && newData.child('full_name').val().length > 0 && newData.child('full_name').val().length <= 120 && (!newData.child('id').exists() || newData.child('id').val() === $uid) && ((auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || ((!data.child('is_admin').exists() || newData.child('is_admin').val() === data.child('is_admin').val()) && (!data.child('verified').exists() || newData.child('verified').val() === data.child('verified').val()) && (!data.child('is_suspended').exists() || newData.child('is_suspended').val() === data.child('is_suspended').val()) && (!data.child('role').exists() || data.child('role').val() !== 'admin' || newData.child('role').val() === 'admin')))",
         "is_admin": {
-          // Users cannot escalate privileges. Only an existing admin can set is_admin to true
-          ".validate": "newData.val() === false || root.child('profiles').child(auth.uid).child('is_admin').val() === true"
+          ".validate": "(auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || newData.val() === false"
+        },
+        "role": {
+          ".validate": "(auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || (newData.val() === 'customer' || newData.val() === 'vendor')"
+        },
+        "verified": {
+          ".validate": "(auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || (data.exists() ? newData.val() === data.val() : newData.val() === false)"
+        },
+        "is_suspended": {
+          ".validate": "(auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || (data.exists() ? newData.val() === data.val() : newData.val() === false)"
+        },
+        "vendor_id": {
+          ".validate": "(auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || newData.val() === $uid"
+        },
+        "avatar_url": {
+          ".validate": "newData.isString() && newData.val().length <= 524288"
         }
       }
     },
+
     "vendors": {
       ".read": true,
+      ".indexOn": ["governorate", "is_verified", "is_active"],
       "$vendorId": {
-        ".write": "auth != null && (auth.uid === $vendorId || root.child('profiles').child(auth.uid).child('is_admin').val() === true)"
+        ".write": "auth != null && ((auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || (auth.uid === $vendorId && data.child('is_active').val() !== false))",
+        ".validate": "newData.hasChildren(['shop_name']) && newData.child('shop_name').isString() && newData.child('shop_name').val().length >= 2 && newData.child('shop_name').val().length <= 120 && !newData.hasChild('national_id') && !newData.hasChild('bank_account') && !newData.hasChild('password_hash') && (!newData.child('owner_id').exists() || newData.child('owner_id').val() === $vendorId || auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) && (!newData.child('delivery_fee').exists() || (newData.child('delivery_fee').isNumber() && newData.child('delivery_fee').val() >= 0)) && (!newData.child('min_order_amount').exists() || (newData.child('min_order_amount').isNumber() && newData.child('min_order_amount').val() >= 0)) && ((auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || ((!data.child('is_verified').exists() || newData.child('is_verified').val() === data.child('is_verified').val()) && (!data.child('is_active').exists() || newData.child('is_active').val() === data.child('is_active').val())))",
+        "is_verified": {
+          ".validate": "(auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || (data.exists() ? newData.val() === data.val() : newData.val() === false)"
+        },
+        "is_active": {
+          ".validate": "(auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || (data.exists() ? newData.val() === data.val() : newData.val() === true)"
+        },
+        "logo_url": {
+          ".validate": "newData.isString() && newData.val().length <= 524288"
+        },
+        "cover_url": {
+          ".validate": "newData.isString() && newData.val().length <= 524288"
+        }
       }
     },
+
+    "vendors_private": {
+      "$vendorId": {
+        ".read": "auth != null && (auth.uid === $vendorId || auth.token.admin === true || root.child('admins').child(auth.uid).val() === true)",
+        ".write": "auth != null && (auth.uid === $vendorId || auth.token.admin === true || root.child('admins').child(auth.uid).val() === true)"
+      }
+    },
+
     "categories": {
       ".read": true,
-      ".write": "auth != null && root.child('profiles').child(auth.uid).child('is_admin').val() === true"
+      "$categoryId": {
+        ".write": "auth != null && (auth.token.admin === true || root.child('admins').child(auth.uid).val() === true)",
+        ".validate": "newData.hasChildren(['name']) && newData.child('name').isString() && newData.child('name').val().length > 0"
+      }
+    },
+
+    "banners": {
+      ".read": true,
+      "$bannerId": {
+        ".write": "auth != null && (auth.token.admin === true || root.child('admins').child(auth.uid).val() === true)",
+        ".validate": "newData.hasChildren(['title']) && newData.child('title').isString() && newData.child('title').val().length > 0"
+      }
+    },
+
+    "products": {
+      ".read": true,
+      ".indexOn": ["vendor_id", "category_id", "is_deleted", "is_available", "is_featured"],
+      "$productId": {
+        ".write": "auth != null && ((auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || (newData.exists() && root.child('profiles').child(auth.uid).child('is_suspended').val() !== true && (data.exists() ? (data.child('vendor_id').val() === auth.uid && data.child('is_deleted').val() !== true && newData.child('vendor_id').val() === data.child('vendor_id').val()) : (newData.child('vendor_id').val() === auth.uid && newData.child('is_deleted').val() !== true))))",
+        ".validate": "newData.hasChildren(['name', 'price', 'vendor_id']) && newData.child('name').isString() && newData.child('name').val().length >= 2 && newData.child('name').val().length <= 150 && newData.child('vendor_id').isString() && newData.child('price').isNumber() && newData.child('price').val() > 0 && (!newData.child('discount_price').exists() || newData.child('discount_price').val() === null || (newData.child('discount_price').isNumber() && newData.child('discount_price').val() > 0 && newData.child('discount_price').val() < newData.child('price').val())) && !(newData.child('is_deleted').val() === true && newData.child('is_available').val() === true) && (!newData.child('stock_quantity').exists() || newData.child('stock_quantity').val() === null || (newData.child('stock_quantity').isNumber() && newData.child('stock_quantity').val() >= 0)) && (!newData.child('image_url').exists() || (newData.child('image_url').isString() && newData.child('image_url').val().length <= 524288))",
+        "is_featured": {
+          ".validate": "(auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || (data.exists() ? newData.val() === data.val() : newData.val() === false)"
+        }
+      }
+    },
+
+    "addresses": {
+      "$uid": {
+        ".read": "auth != null && (auth.uid === $uid || auth.token.admin === true || root.child('admins').child(auth.uid).val() === true)",
+        "$addressId": {
+          ".write": "auth != null && (auth.uid === $uid || auth.token.admin === true || root.child('admins').child(auth.uid).val() === true)",
+          ".validate": "newData.hasChildren(['governorate', 'area']) && newData.child('governorate').isString() && newData.child('area').isString() && (!newData.child('user_id').exists() || newData.child('user_id').val() === $uid)"
+        }
+      }
+    },
+
+    "favorites": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        "$productId": {
+          ".write": "auth != null && auth.uid === $uid"
+        }
+      }
+    },
+
+    "orders": {
+      ".read": "auth != null && ((auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || (query.orderByChild === 'customer_id' && query.equalTo === auth.uid) || (query.orderByChild === 'vendor_id' && query.equalTo === auth.uid))",
+      ".indexOn": ["customer_id", "vendor_id", "status", "payment_status", "created_at"],
+      "$orderId": {
+        ".read": "auth != null && ((auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || data.child('customer_id').val() === auth.uid || data.child('vendor_id').val() === auth.uid || data.child('vendor_ids').child(auth.uid).val() === true)",
+        ".write": "auth != null && ((auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || (newData.exists() && (!data.exists() ? (newData.child('customer_id').val() === auth.uid && root.child('profiles').child(auth.uid).child('is_suspended').val() !== true) : (data.child('customer_id').val() === auth.uid || data.child('vendor_id').val() === auth.uid || data.child('vendor_ids').child(auth.uid).val() === true))))",
+        ".validate": "newData.hasChildren(['customer_id', 'vendor_id', 'items', 'subtotal', 'total_amount', 'status', 'payment_status']) && newData.child('customer_id').isString() && newData.child('vendor_id').isString() && newData.child('subtotal').isNumber() && newData.child('subtotal').val() > 0 && newData.child('total_amount').isNumber() && newData.child('total_amount').val() > 0 && (!newData.child('delivery_fee').exists() || (newData.child('delivery_fee').isNumber() && newData.child('delivery_fee').val() >= 0)) && (!newData.child('discount_amount').exists() || (newData.child('discount_amount').isNumber() && newData.child('discount_amount').val() >= 0)) && ((auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || !data.exists() || (newData.child('customer_id').val() === data.child('customer_id').val() && newData.child('vendor_id').val() === data.child('vendor_id').val() && newData.child('subtotal').val() === data.child('subtotal').val() && newData.child('total_amount').val() === data.child('total_amount').val() && (!data.child('delivery_fee').exists() || newData.child('delivery_fee').val() === data.child('delivery_fee').val()) && (!data.child('discount_amount').exists() || newData.child('discount_amount').val() === data.child('discount_amount').val())))",
+        "items": {
+          ".validate": "(auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || !data.exists() || !data.child('0').exists() || newData.child('0').exists()",
+          "$itemIdx": {
+            ".validate": "newData.hasChildren(['product_id', 'product_name', 'unit_price', 'quantity', 'total_price']) && newData.child('unit_price').isNumber() && newData.child('unit_price').val() > 0 && newData.child('quantity').isNumber() && newData.child('quantity').val() >= 1 && newData.child('total_price').isNumber() && newData.child('total_price').val() > 0 && ((auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || !data.parent().parent().exists() || (data.exists() && newData.child('product_id').val() === data.child('product_id').val() && newData.child('product_name').val() === data.child('product_name').val() && newData.child('unit_price').val() === data.child('unit_price').val() && newData.child('quantity').val() === data.child('quantity').val() && newData.child('total_price').val() === data.child('total_price').val()))"
+          }
+        },
+        "payment_status": {
+          ".validate": "(auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || (!data.exists() && (newData.val() === 'pending' || newData.val() === 'awaiting_verification')) || (data.exists() && (newData.val() === data.val() || (data.parent().child('customer_id').val() === auth.uid && data.val() === 'pending' && newData.val() === 'awaiting_verification')))"
+        },
+        "status": {
+          ".validate": "(auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || (!data.exists() && newData.val() === 'pending') || (data.exists() && newData.val() === data.val()) || (data.exists() && data.parent().child('customer_id').val() === auth.uid && data.val() === 'pending' && newData.val() === 'cancelled') || (data.exists() && (data.parent().child('vendor_id').val() === auth.uid || data.parent().child('vendor_ids').child(auth.uid).val() === true) && ((data.val() === 'pending' && (newData.val() === 'accepted' || newData.val() === 'rejected')) || (data.val() === 'accepted' && (newData.val() === 'preparing' || newData.val() === 'cancelled')) || (data.val() === 'preparing' && (newData.val() === 'ready' || newData.val() === 'cancelled')) || (data.val() === 'ready' && (newData.val() === 'out_for_delivery' || newData.val() === 'completed')) || (data.val() === 'out_for_delivery' && newData.val() === 'completed')))"
+        }
+      }
+    },
+
+    "vendor_orders": {
+      "$vendorId": {
+        ".read": "auth != null && (auth.uid === $vendorId || auth.token.admin === true || root.child('admins').child(auth.uid).val() === true)",
+        "$orderId": {
+          ".write": "auth != null && ((auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || (!data.exists() && root.child('orders').child($orderId).child('customer_id').val() === auth.uid && root.child('orders').child($orderId).child('vendor_ids').child($vendorId).val() === true))"
+        }
+      }
+    },
+
+    "reviews": {
+      ".read": true,
+      "$productId": {
+        ".indexOn": ["customer_id", "rating", "created_at"],
+        "$reviewId": {
+          ".write": "auth != null && ((auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || ((!data.exists() || data.child('customer_id').val() === auth.uid) && newData.child('customer_id').val() === auth.uid))",
+          ".validate": "newData.hasChildren(['customer_id', 'rating', 'created_at']) && newData.child('rating').isNumber() && newData.child('rating').val() >= 1 && newData.child('rating').val() <= 5"
+        }
+      }
+    },
+
+    "promo_codes": {
+      ".read": "auth != null",
+      ".indexOn": ["code", "is_active"],
+      "$promoId": {
+        ".write": "auth != null && (auth.token.admin === true || root.child('admins').child(auth.uid).val() === true)",
+        ".validate": "newData.hasChildren(['code', 'discount_type', 'discount_value']) && newData.child('code').isString() && newData.child('discount_value').isNumber() && newData.child('discount_value').val() > 0"
+      }
+    },
+
+    "promo_code_usage": {
+      ".read": "auth != null && ((auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || (query.orderByChild === 'user_id' && query.equalTo === auth.uid))",
+      ".indexOn": ["user_id", "promo_code_id"],
+      "$usageId": {
+        ".read": "auth != null && ((auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || data.child('user_id').val() === auth.uid)",
+        ".write": "auth != null && ((auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || (!data.exists() && newData.child('user_id').val() === auth.uid))",
+        ".validate": "newData.hasChildren(['promo_code_id', 'user_id', 'order_id'])"
+      }
+    },
+
+    "payment_transactions": {
+      ".read": "auth != null && ((auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || (query.orderByChild === 'user_id' && query.equalTo === auth.uid))",
+      ".indexOn": ["user_id", "order_id", "status"],
+      "$txId": {
+        ".read": "auth != null && ((auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || data.child('user_id').val() === auth.uid)",
+        ".write": "auth != null && ((auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || (!data.exists() && newData.child('user_id').val() === auth.uid && (newData.child('status').val() === 'pending' || newData.child('status').val() === 'awaiting_verification') && newData.child('amount').isNumber() && newData.child('amount').val() > 0))",
+        ".validate": "newData.hasChildren(['order_id', 'user_id', 'method', 'amount', 'status'])"
+      }
+    },
+
+    "support_tickets": {
+      ".read": "auth != null && ((auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || (query.orderByChild === 'user_id' && query.equalTo === auth.uid))",
+      ".indexOn": ["user_id", "status", "category", "user_role", "updated_at"],
+      "$ticketId": {
+        ".read": "auth != null && ((auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || data.child('user_id').val() === auth.uid)",
+        ".write": "auth != null && ((auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || (newData.exists() && newData.child('user_id').val() === auth.uid && root.child('profiles').child(auth.uid).child('is_suspended').val() !== true && (!data.exists() ? (newData.child('status').val() === 'open' && (!newData.child('unread_by_user').exists() || newData.child('unread_by_user').val() === 0)) : (data.child('user_id').val() === auth.uid && newData.child('status').val() === data.child('status').val() && (!newData.child('assigned_admin_id').exists() || newData.child('assigned_admin_id').val() === data.child('assigned_admin_id').val()) && (!newData.child('unread_by_user').exists() || newData.child('unread_by_user').val() === 0 || newData.child('unread_by_user').val() === data.child('unread_by_user').val())))))",
+        ".validate": "newData.hasChildren(['user_id', 'subject', 'status']) && newData.child('user_id').isString() && newData.child('subject').isString() && newData.child('subject').val().length >= 2 && newData.child('subject').val().length <= 200",
+        "user_id": {
+          ".validate": "!data.exists() || newData.val() === data.val()"
+        },
+        "status": {
+          ".validate": "(auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) ? (newData.val() === 'open' || newData.val() === 'in_progress' || newData.val() === 'resolved' || newData.val() === 'closed') : ((!data.exists() && newData.val() === 'open') || (data.exists() && newData.val() === data.val()))"
+        }
+      }
+    },
+
+    "support_messages": {
+      "$ticketId": {
+        ".read": "auth != null && ((auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || root.child('support_tickets').child($ticketId).child('user_id').val() === auth.uid)",
+        ".indexOn": ["created_at"],
+        "$msgId": {
+          ".write": "auth != null && ((auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || (!data.exists() && root.child('support_tickets').child($ticketId).child('user_id').val() === auth.uid && newData.child('sender_id').val() === auth.uid && newData.child('is_from_admin').val() === false && (!newData.child('sender_role').exists() || newData.child('sender_role').val() !== 'admin')))",
+          ".validate": "newData.hasChildren(['sender_id', 'message', 'created_at', 'is_from_admin']) && newData.child('sender_id').isString() && newData.child('message').isString() && newData.child('message').val().length >= 1 && newData.child('message').val().length <= 2000 && newData.child('is_from_admin').isBoolean() && (!newData.child('ticket_id').exists() || newData.child('ticket_id').val() === $ticketId)"
+        }
+      }
+    },
+
+    "notifications": {
+      "$uid": {
+        ".read": "auth != null && (auth.uid === $uid || auth.token.admin === true || root.child('admins').child(auth.uid).val() === true)",
+        "$notifId": {
+          ".write": "auth != null && ((auth.token.admin === true || root.child('admins').child(auth.uid).val() === true) || (auth.uid === $uid && (data.exists() || !newData.exists())))"
+        }
+      }
+    },
+
+    "app_settings": {
+      ".read": true,
+      ".write": "auth != null && (auth.token.admin === true || root.child('admins').child(auth.uid).val() === true)"
     }
   }
 }

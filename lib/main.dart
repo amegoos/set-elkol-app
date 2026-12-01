@@ -1,12 +1,15 @@
+import 'package:cloud_functions/cloud_functions.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'core/config/app_config.dart';
 import 'core/config/firebase_options.dart';
 import 'core/constants/app_constants.dart';
 import 'core/localization/app_localizations.dart';
@@ -31,22 +34,44 @@ void main() async {
     ),
   );
 
-  // Load .env if present
-  try {
-    await dotenv.load(fileName: '.env');
-  } catch (_) {}
-
-  // Initialize local storage
+  // Initialize local storage (Hive boxes for offline catalog & persistent cart)
   await Hive.initFlutter();
+  await Hive.openBox<String>('cart_box');
+  await Hive.openBox<String>('search_history_box');
+  final _ = AppConfig.firebaseProjectId;
 
-  // Initialize Firebase
+  // Initialize Firebase cleanly (Android native provider may pre-init [DEFAULT])
   try {
-    await Firebase.initializeApp(
-      options: DefaultFirebaseOptions.currentPlatform,
-    );
-    debugPrint('[Firebase] Initialized successfully with project: set-elkol');
+    if (Firebase.apps.isEmpty) {
+      await Firebase.initializeApp(
+        options: DefaultFirebaseOptions.currentPlatform,
+      );
+    }
+  } on FirebaseException catch (e) {
+    if (e.code != 'duplicate-app') {
+      debugPrint('[Firebase] Initialization error: $e');
+    } else {
+      // Ensure Dart plugin registry binds to pre-initialized native [DEFAULT] app
+      try {
+        await Firebase.initializeApp();
+      } catch (_) {}
+    }
   } catch (e) {
     debugPrint('[Firebase] Initialization error: $e');
+  }
+
+  try {
+    if (kDebugMode && AppConfig.useFirebaseEmulator) {
+      final host = AppConfig.firebaseEmulatorHost;
+      await FirebaseAuth.instance.useAuthEmulator(host, 19099);
+      FirebaseDatabase.instance.useDatabaseEmulator(host, 19000);
+      FirebaseFunctions.instance.useFunctionsEmulator(host, 15001);
+      debugPrint('[Firebase] Connected to local emulator at $host');
+    } else {
+      debugPrint('[Firebase] Ready with project: set-elkol');
+    }
+  } catch (e) {
+    debugPrint('[Firebase] Emulator wiring error: $e');
   }
 
   final prefs = await SharedPreferences.getInstance();

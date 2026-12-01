@@ -63,12 +63,17 @@ class AppButton extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               if (icon != null) ...[icon!, const SizedBox(width: 8)],
-              Text(
-                label,
-                style: AppTypography.labelLarge.copyWith(
-                  fontSize: fontSize,
-                  color: isOutlined ? bgColor : fgColor,
-                  fontWeight: FontWeight.w700,
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: AppTypography.labelLarge.copyWith(
+                    fontSize: fontSize,
+                    color: isOutlined ? bgColor : fgColor,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
             ],

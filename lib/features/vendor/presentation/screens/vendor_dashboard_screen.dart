@@ -20,7 +20,7 @@ class VendorDashboardScreen extends ConsumerWidget {
     final orders = ref.watch(vendorOrdersListProvider);
 
     return Scaffold(
-      backgroundColor: AppColors.background,
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
         title: const Text('لوحة التحكم — ست الكل'),
         actions: [
@@ -36,13 +36,9 @@ class VendorDashboardScreen extends ConsumerWidget {
             },
           ),
           IconButton(
-            tooltip: 'لوحة تحكم الإدارة (Admin)',
-            icon: const Icon(Icons.admin_panel_settings_outlined,
-                color: AppColors.pickupBadge),
-            onPressed: () {
-              ref.read(authProvider.notifier).signInAsDemo(UserRole.admin);
-              context.go(RouteNames.adminDashboard);
-            },
+            tooltip: 'الدعم الفني والتذاكر',
+            icon: const Icon(Icons.support_agent_outlined),
+            onPressed: () => context.push(RouteNames.support),
           ),
           IconButton(
             icon: const Icon(Icons.notifications_outlined),

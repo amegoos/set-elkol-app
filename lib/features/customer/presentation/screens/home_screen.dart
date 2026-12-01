@@ -12,14 +12,87 @@ import '../../../../core/extensions/build_context_ext.dart';
 import '../../../../core/localization/app_localizations.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_radius.dart';
+import '../../../../core/theme/app_typography.dart';
 import '../../../../core/theme/theme_provider.dart';
 import '../../../../core/widgets/app_loading.dart';
 import '../../../../core/widgets/app_smart_image.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
+import '../../presentation/providers/address_providers.dart';
 import '../../presentation/providers/customer_providers.dart';
 
 class HomeScreen extends ConsumerWidget {
   const HomeScreen({super.key});
+
+  void _showAddressPicker(BuildContext context, WidgetRef ref) {
+    final addresses = ref.read(userAddressesProvider).asData?.value ?? const [];
+    final activeAddr = ref.read(activeDeliveryAddressProvider);
+
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: context.cardBg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                context.tr('اختاري عنوان التوصيل', 'Select Delivery Address'),
+                style: AppTypography.titleMedium
+                    .copyWith(color: context.textPrimary),
+              ),
+              const SizedBox(height: 12),
+              if (addresses.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: Text(
+                    context.tr(
+                      'لا توجد عناوين محفوظة بعد، أضيفي عنوانك على الخريطة',
+                      'No saved addresses yet. Add your address on the map.',
+                    ),
+                    style: AppTypography.bodySmall
+                        .copyWith(color: context.textSecondary),
+                  ),
+                )
+              else
+                ...addresses.map((a) {
+                  final selected = activeAddr?.id == a.id;
+                  return ListTile(
+                    leading: Icon(
+                      selected
+                          ? Icons.radio_button_checked
+                          : Icons.location_on_outlined,
+                      color: selected ? AppColors.primary : context.textSecondary,
+                    ),
+                    title: Text(a.label,
+                        style: TextStyle(color: context.textPrimary)),
+                    subtitle: Text(a.shortDisplay,
+                        style: TextStyle(color: context.textSecondary)),
+                    onTap: () {
+                      ref.read(selectedAddressIdProvider.notifier).state = a.id;
+                      Navigator.pop(ctx);
+                    },
+                  );
+                }),
+              const SizedBox(height: 8),
+              ElevatedButton.icon(
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  context.push(RouteNames.addAddress);
+                },
+                icon: const Icon(Icons.add_location_alt_outlined),
+                label: Text(context.tr('إضافة عنوان جديد', 'Add New Address')),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -27,12 +100,19 @@ class HomeScreen extends ConsumerWidget {
     final categories = ref.watch(categoriesProvider);
     final featuredProducts = ref.watch(featuredProductsProvider);
     final popularProducts = ref.watch(popularProductsProvider);
+    final recentProducts = ref.watch(recentProductsProvider);
+    final banners = ref.watch(bannersProvider).asData?.value ?? const [];
+    final activeAddress = ref.watch(activeDeliveryAddressProvider);
     final vendors = ref.watch(vendorsProvider);
     final selectedCat = ref.watch(selectedCategoryProvider);
     final cart = ref.watch(cartProvider);
     final allOrders = ref.watch(customerOrdersProvider).asData?.value ?? [];
     final activeOrders = allOrders
-        .where((o) => o.status != 'delivered' && o.status != 'cancelled')
+        .where((o) =>
+            o.status != 'delivered' &&
+            o.status != 'completed' &&
+            o.status != 'cancelled' &&
+            o.status != 'rejected')
         .toList();
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final locale = ref.watch(localeProvider);
@@ -40,11 +120,16 @@ class HomeScreen extends ConsumerWidget {
     final categoryProducts = selectedCat != null
         ? ref.watch(productsByCategoryProvider(selectedCat))
         : null;
-    final selectedCatName = categories.asData?.value
-            .where((c) => c.id == selectedCat)
-            .firstOrNull
-            ?.name ??
-        (isAr ? 'الأكلات' : 'Dishes');
+    final matchedCat = categories.asData?.value
+        .where((c) => c.id == selectedCat)
+        .firstOrNull;
+    final selectedCatName = matchedCat == null
+        ? (isAr ? 'الأكلات' : 'Dishes')
+        : (isAr
+            ? matchedCat.name
+            : (matchedCat.nameEn.isNotEmpty
+                ? matchedCat.nameEn
+                : matchedCat.name));
 
     return Scaffold(
       backgroundColor: isDark ? const Color(0xFF121212) : const Color(0xFFF8F9FA),
@@ -59,39 +144,55 @@ class HomeScreen extends ConsumerWidget {
             toolbarHeight: 65,
             title: Row(
               children: [
-                // Location Pin & Address (Talabat Style)
+                // Location Pin & Address Picker
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Row(
-                        children: [
-                          const Icon(Icons.location_on,
-                              color: AppColors.primary, size: 18),
-                          const SizedBox(width: 4),
-                          Text(
-                            'التوصيل إلى',
-                            style: TextStyle(
-                              color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w500,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () => _showAddressPicker(context, ref),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(Icons.location_on,
+                                color: AppColors.primary, size: 18),
+                            const SizedBox(width: 4),
+                            Flexible(
+                              child: Text(
+                                isAr ? 'التوصيل إلى' : 'Deliver to',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: isDark
+                                      ? Colors.grey.shade400
+                                      : Colors.grey.shade600,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
                             ),
-                          ),
-                          Icon(Icons.keyboard_arrow_down,
-                              size: 16, color: isDark ? Colors.grey.shade400 : Colors.grey),
-                        ],
-                      ),
-                      Text(
-                        '${profile?.name ?? 'ضيف ست الكل'} — القاهرة',
-                        style: TextStyle(
-                          color: isDark ? Colors.white : const Color(0xFF1A1A2E),
-                          fontSize: 14,
-                          fontWeight: FontWeight.bold,
+                            Icon(Icons.keyboard_arrow_down,
+                                size: 16,
+                                color: isDark
+                                    ? Colors.grey.shade400
+                                    : Colors.grey),
+                          ],
                         ),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
+                        Text(
+                          activeAddress != null
+                              ? '${activeAddress.label} — ${activeAddress.area}'
+                              : '${profile?.name ?? (isAr ? 'ضيف ست الكل' : 'Guest')} — ${profile?.governorate ?? (isAr ? 'القاهرة' : 'Cairo')}',
+                          style: TextStyle(
+                            color:
+                                isDark ? Colors.white : const Color(0xFF1A1A2E),
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ],
@@ -106,8 +207,10 @@ class HomeScreen extends ConsumerWidget {
                 ),
               IconButton(
                 tooltip: profile?.isVendor == true
-                    ? 'لوحة تحكم المطبخ (Vendor)'
-                    : 'التبديل إلى حساب طاهية منزلية (Vendor)',
+                    ? (isAr ? 'لوحة تحكم المطبخ' : 'Kitchen Dashboard')
+                    : (isAr
+                        ? 'افتح مطبخك على ست الكل'
+                        : 'Open Your Kitchen'),
                 icon: Icon(
                   Icons.storefront_rounded,
                   color: profile?.isVendor == true
@@ -115,13 +218,28 @@ class HomeScreen extends ConsumerWidget {
                       : AppColors.accent,
                 ),
                 onPressed: () async {
-                  if (profile?.isVendor == true) {
+                  if (profile == null) {
+                    context.showSnack(
+                      isAr
+                          ? 'يرجى تسجيل الدخول أولاً لفتح مطبخك'
+                          : 'Please sign in first to open your kitchen',
+                    );
+                    context.push(RouteNames.login);
+                    return;
+                  }
+                  if (profile.isVendor) {
                     context.go(RouteNames.vendorDashboard);
                   } else {
-                    await ref.read(authProvider.notifier).switchRole();
-                    if (context.mounted) {
-                      context.showSnack('تم التبديل إلى لوحة تحكم المطبخ ✓');
-                      context.go(RouteNames.vendorDashboard);
+                    final vendorsList = vendors.asData?.value ?? [];
+                    final hasKitchen =
+                        vendorsList.any((v) => v.id == profile.id);
+                    if (hasKitchen) {
+                      await ref.read(authProvider.notifier).switchRole();
+                      if (context.mounted) {
+                        context.go(RouteNames.vendorDashboard);
+                      }
+                    } else {
+                      context.push(RouteNames.vendorSetup);
                     }
                   }
                 },
@@ -299,25 +417,35 @@ class HomeScreen extends ConsumerWidget {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Row(
+                            Row(
                               children: [
+                                Flexible(
+                                  child: Text(
+                                    isAr
+                                        ? 'طلبك قيد التنفيذ الآن!'
+                                        : 'Your order is active!',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.bold),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
                                 Text(
-                                  'طلبك قيد التوصيل الآن!',
-                                  style: TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 12,
+                                  isAr ? '• مباشر' : '• Live',
+                                  style: const TextStyle(
+                                      color: Color(0xFF10B981),
+                                      fontSize: 11,
                                       fontWeight: FontWeight.bold),
                                 ),
-                                SizedBox(width: 6),
-                                Text('• مباشر',
-                                    style: TextStyle(
-                                        color: Color(0xFF10B981),
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.bold)),
                               ],
                             ),
                             Text(
-                              'من ${activeOrders.first.vendorName ?? "ست الكل"} — اضغط لتتبع المندوب بالخريطة',
+                              isAr
+                                  ? 'من ${activeOrders.first.vendorName ?? "ست الكل"} — اضغطي لتتبع التفاصيل والخريطة'
+                                  : 'From ${activeOrders.first.vendorName ?? "Set El Kol"} — Tap to track',
                               style: TextStyle(
                                   color: Colors.grey.shade400, fontSize: 11),
                               maxLines: 1,
@@ -373,30 +501,45 @@ class HomeScreen extends ConsumerWidget {
                             children: [
                               Icon(Icons.bolt, color: Colors.amber, size: 14),
                               SizedBox(width: 3),
-                              Text(
-                                'توصيل سريع ساخن 🛵',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
+                              Flexible(
+                                child: Text(
+                                  'توصيل سريع ساخن 🛵',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                  ),
                                 ),
                               ),
                             ],
                           ),
                         ),
                         const SizedBox(height: 8),
-                        const Text(
-                          'طبيخ بيتي أصيل بخصم 25%',
-                          style: TextStyle(
+                        Text(
+                          banners.isNotEmpty
+                              ? (banners.first['title']?.toString() ??
+                                  'طبيخ بيتي أصيل')
+                              : (isAr
+                                  ? 'طبيخ بيتي أصيل بخصم 25%'
+                                  : 'Authentic Homemade Dishes'),
+                          style: const TextStyle(
                             color: Colors.white,
                             fontSize: 16,
                             fontWeight: FontWeight.w900,
                           ),
                         ),
                         const SizedBox(height: 4),
-                        const Text(
-                          'أكل بيتي مضمون من إيد أشهر شيفات وستات مصر',
-                          style: TextStyle(color: Colors.white70, fontSize: 11),
+                        Text(
+                          banners.isNotEmpty
+                              ? (banners.first['subtitle']?.toString() ??
+                                  'أكل بيتي مضمون')
+                              : (isAr
+                                  ? 'أكل بيتي مضمون من إيد أشهر شيفات وستات مصر'
+                                  : 'Prepared fresh daily by Egyptian home chefs'),
+                          style: const TextStyle(
+                              color: Colors.white70, fontSize: 11),
                         ),
                         const SizedBox(height: 10),
                         ElevatedButton(
@@ -412,9 +555,9 @@ class HomeScreen extends ConsumerWidget {
                               borderRadius: BorderRadius.circular(20),
                             ),
                           ),
-                          child: const Text(
-                            'اطلب الآن ❯',
-                            style: TextStyle(
+                          child: Text(
+                            isAr ? 'اطلب الآن ❯' : 'Order Now ❯',
+                            style: const TextStyle(
                                 fontSize: 11, fontWeight: FontWeight.bold),
                           ),
                         ),
@@ -476,7 +619,11 @@ class HomeScreen extends ConsumerWidget {
                         }
                         final cat = cats[i - 1];
                         return _CategoryPill(
-                          label: cat.name,
+                          label: isAr
+                              ? cat.name
+                              : (cat.nameEn.isNotEmpty
+                                  ? cat.nameEn
+                                  : cat.name),
                           isSelected: selectedCat == cat.id,
                           onTap: () => ref
                               .read(selectedCategoryProvider.notifier)
@@ -590,14 +737,19 @@ class HomeScreen extends ConsumerWidget {
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(
-                          isAr ? 'أكلات مميزة وعروض اليوم ✨' : 'Featured Daily Meals ✨',
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
-                            color: isDark ? Colors.white : const Color(0xFF1A1A2E),
+                        Expanded(
+                          child: Text(
+                            isAr ? 'أكلات مميزة وعروض اليوم ✨' : 'Featured Daily Meals ✨',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                              color: isDark ? Colors.white : const Color(0xFF1A1A2E),
+                            ),
                           ),
                         ),
+                        const SizedBox(width: 8),
                         Container(
                           padding: const EdgeInsets.symmetric(
                               horizontal: 8, vertical: 3),
@@ -683,6 +835,44 @@ class HomeScreen extends ConsumerWidget {
               ),
             ),
 
+            // ── Recently Added Dishes Strip ────────────────────────────────
+            SliverToBoxAdapter(
+              child: recentProducts.maybeWhen(
+                data: (recent) => recent.isEmpty
+                    ? const SizedBox.shrink()
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                            child: Text(
+                              isAr ? 'أُضيف حديثاً 🆕' : 'Recently Added 🆕',
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                                color: isDark
+                                    ? Colors.white
+                                    : const Color(0xFF1A1A2E),
+                              ),
+                            ),
+                          ),
+                          SizedBox(
+                            height: 215,
+                            child: ListView.builder(
+                              scrollDirection: Axis.horizontal,
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 12),
+                              itemCount: recent.length > 8 ? 8 : recent.length,
+                              itemBuilder: (_, i) =>
+                                  _FoodDealCard(product: recent[i]),
+                            ),
+                          ),
+                        ],
+                      ),
+                orElse: () => const SizedBox.shrink(),
+              ),
+            ),
+
             // ── Popular Dishes Grid (Talabat Style Food Cards) ───────────────
             SliverToBoxAdapter(
               child: Padding(
@@ -760,15 +950,15 @@ class _CategoryPill extends StatelessWidget {
         margin: const EdgeInsets.symmetric(horizontal: 4),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         decoration: BoxDecoration(
-          color: isSelected ? AppColors.primary : Colors.white,
+          color: isSelected ? AppColors.primary : context.cardBg,
           borderRadius: BorderRadius.circular(20),
           border: Border.all(
-            color: isSelected ? AppColors.primary : Colors.grey.shade300,
+            color: isSelected ? AppColors.primary : context.borderCol,
           ),
           boxShadow: [
             if (isSelected)
               BoxShadow(
-                color: AppColors.primary.withOpacity(0.25),
+                color: AppColors.primary.withValues(alpha: 0.25),
                 blurRadius: 6,
                 offset: const Offset(0, 2),
               ),
@@ -778,7 +968,7 @@ class _CategoryPill extends StatelessWidget {
           child: Text(
             label,
             style: TextStyle(
-              color: isSelected ? Colors.white : const Color(0xFF1A1A2E),
+              color: isSelected ? Colors.white : context.textPrimary,
               fontSize: 12,
               fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
             ),
@@ -882,20 +1072,28 @@ class _FoodDealCard extends ConsumerWidget {
                   const SizedBox(height: 4),
                   Row(
                     children: [
-                      Text(
-                        '${product.price.toStringAsFixed(0)} ج.م',
-                        style: const TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w900,
-                            color: AppColors.primary),
+                      Flexible(
+                        child: Text(
+                          '${product.price.toStringAsFixed(0)} ج.م',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w900,
+                              color: AppColors.primary),
+                        ),
                       ),
                       const SizedBox(width: 6),
-                      Text(
-                        '${(product.price * 1.25).toStringAsFixed(0)} ج.م',
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: Colors.grey.shade400,
-                          decoration: TextDecoration.lineThrough,
+                      Flexible(
+                        child: Text(
+                          '${(product.price * 1.25).toStringAsFixed(0)} ج.م',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: Colors.grey.shade400,
+                            decoration: TextDecoration.lineThrough,
+                          ),
                         ),
                       ),
                     ],

@@ -140,9 +140,13 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
 
   void _navigateBasedOnAuth(AuthState state) {
     if (_hasNavigated) return;
-    _hasNavigated = true;
-
+    if (state.status == AuthStatus.accessDenied) {
+      _hasNavigated = true;
+      context.go(RouteNames.accessDenied);
+      return;
+    }
     if (state.status == AuthStatus.authenticated) {
+      _hasNavigated = true;
       if (state.profile == null) {
         context.go(RouteNames.roleSelect);
       } else if (state.profile!.isAdmin) {

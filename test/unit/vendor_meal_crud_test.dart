@@ -212,7 +212,7 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
-            myProductsProvider.overrideWith((ref) => [
+            myProductsProvider.overrideWith((ref) => Stream.value([
                   {
                     'id': 'test-prod-1',
                     'name': 'كشري مصري بالدقة والشطة',
@@ -220,7 +220,7 @@ void main() {
                     'is_available': true,
                     'is_deleted': false,
                   }
-                ]),
+                ])),
           ],
           child: const MaterialApp(
             home: VendorProductsScreen(),

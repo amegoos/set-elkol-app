@@ -1,11 +1,16 @@
+import 'dart:async';
+
 import 'package:firebase_auth/firebase_auth.dart' as fb_auth;
 import 'package:firebase_database/firebase_database.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../../core/config/app_config.dart';
 import '../../../../core/data/demo_data_service.dart';
 import '../../../../core/domain/entities/user_profile.dart';
 import '../../../../core/domain/entities/vendor.dart';
 import '../../../../core/network/firebase_providers.dart';
+import '../../../../core/services/app_settings_service.dart';
 import '../../data/models/vendor_data_model.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../customer/presentation/providers/customer_providers.dart';
@@ -13,11 +18,10 @@ import '../../../customer/presentation/providers/customer_providers.dart';
 // ── Vendor Profile ─────────────────────────────────────────────────────────────
 
 final myVendorProfileProvider = FutureProvider<Vendor?>((ref) async {
-  final demoData = ref.watch(demoDataServiceProvider);
-  try {
-    final auth = ref.watch(firebaseAuthProvider);
-    final userId = auth.currentUser?.uid;
-    if (userId != null) {
+  final auth = ref.watch(firebaseAuthProvider);
+  final userId = auth.currentUser?.uid;
+  if (userId != null) {
+    try {
       final db = ref.watch(firebaseDatabaseProvider);
       final snapshot = await db.ref('vendors/$userId').get();
       if (snapshot.exists && snapshot.value is Map) {
@@ -25,9 +29,15 @@ final myVendorProfileProvider = FutureProvider<Vendor?>((ref) async {
         map['id'] ??= userId;
         return VendorDataModel.fromJson(map);
       }
+      return null;
+    } catch (_) {
+      return null;
     }
-  } catch (_) {}
-  return demoData.vendors.first;
+  }
+  if (kDebugMode && AppConfig.enableDemoAuth) {
+    return ref.watch(demoDataServiceProvider).vendors.first;
+  }
+  return null;
 });
 
 // ── Vendor Orders ──────────────────────────────────────────────────────────────
@@ -42,6 +52,14 @@ class VendorOrder {
     this.customerName,
     this.deliveryAddress,
     this.items = const [],
+    this.orderNumber,
+    this.paymentStatus = 'pending',
+    this.paymentReference,
+    this.deliveryType = 'delivery',
+    this.deliveryFee = 0.0,
+    this.subtotal = 0.0,
+    this.vendorId,
+    this.cancelReason,
   });
 
   final String id;
@@ -52,63 +70,173 @@ class VendorOrder {
   final String? customerName;
   final String? deliveryAddress;
   final List<Map<String, dynamic>> items;
+  final String? orderNumber;
+  final String paymentStatus;
+  final String? paymentReference;
+  final String deliveryType;
+  final double deliveryFee;
+  final double subtotal;
+  final String? vendorId;
+  final String? cancelReason;
+
+  static String? _formatAddress(dynamic raw) {
+    if (raw == null) return null;
+    if (raw is String) return raw;
+    if (raw is Map) {
+      return [
+        raw['label']?.toString(),
+        raw['governorate']?.toString(),
+        raw['area']?.toString(),
+        (raw['street'] ?? raw['street_address'])?.toString(),
+      ].where((s) => s != null && s.trim().isNotEmpty).join(' - ');
+    }
+    return raw.toString();
+  }
 
   factory VendorOrder.fromJson(Map<String, dynamic> json) {
+    final rawItems = json['items'] ?? json['order_items'];
+    final itemsList = rawItems is List
+        ? rawItems
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList()
+        : (rawItems is Map
+            ? rawItems.values
+                .whereType<Map>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList()
+            : <Map<String, dynamic>>[]);
+
     return VendorOrder(
-      id: json['id'] as String? ?? '',
-      status: json['status'] as String? ?? 'pending',
+      id: json['id']?.toString() ?? '',
+      orderNumber: json['order_number']?.toString(),
+      status: json['status']?.toString() ??
+          json['order_status']?.toString() ??
+          'pending',
       totalAmount: (json['total_amount'] as num?)?.toDouble() ?? 0.0,
-      paymentMethod: json['payment_method'] as String? ?? 'cash',
+      subtotal: (json['subtotal'] as num?)?.toDouble() ??
+          (json['total_amount'] as num?)?.toDouble() ??
+          0.0,
+      deliveryFee: (json['delivery_fee'] as num?)?.toDouble() ?? 0.0,
+      paymentMethod: json['payment_method']?.toString() ?? 'cash_on_delivery',
+      paymentStatus: json['payment_status']?.toString() ?? 'pending',
+      paymentReference: json['payment_reference']?.toString(),
+      deliveryType: json['delivery_type']?.toString() ?? 'delivery',
+      vendorId: json['vendor_id']?.toString(),
+      cancelReason: json['cancel_reason']?.toString(),
       createdAt: json['created_at'] != null
           ? (DateTime.tryParse(json['created_at'].toString()) ?? DateTime.now())
           : DateTime.now(),
-      customerName: (json['profiles'] as Map<String, dynamic>?)?['full_name']
-              as String? ??
-          json['customer_name'] as String?,
-      deliveryAddress: json['delivery_address'] as String?,
-      items: (json['order_items'] as List<dynamic>?)
-              ?.map((e) => Map<String, dynamic>.from(e as Map))
-              .toList() ??
-          [],
+      customerName: (json['profiles'] is Map
+              ? (json['profiles'] as Map)['full_name']?.toString()
+              : null) ??
+          json['customer_name']?.toString(),
+      deliveryAddress: _formatAddress(json['delivery_address']),
+      items: itemsList,
     );
+  }
+
+  /// Calculates this vendor's share inside single-vendor or multi-vendor orders.
+  double subtotalForVendor(String vendorUid) {
+    final ownItems = items.where((i) =>
+        (i['vendor_id'] == null || i['vendor_id'].toString() == vendorUid));
+    if (ownItems.isEmpty) return subtotal;
+    return ownItems.fold(0.0, (sum, i) {
+      final lineTotal = (i['total_price'] as num?)?.toDouble() ??
+          (((i['unit_price'] as num?)?.toDouble() ?? 0.0) *
+              ((i['quantity'] as num?)?.toInt() ?? 1));
+      return sum + lineTotal;
+    });
   }
 }
 
-final vendorOrdersListProvider = FutureProvider<List<VendorOrder>>((ref) async {
-  final demoData = ref.watch(demoDataServiceProvider);
-  try {
-    final auth = ref.watch(firebaseAuthProvider);
-    final userId = auth.currentUser?.uid;
-    if (userId != null) {
-      final db = ref.watch(firebaseDatabaseProvider);
-      // Realtime listener: any new order pops up immediately on vendor device
-      final sub = db
-          .ref('orders')
-          .orderByChild('vendor_id')
-          .equalTo(userId)
-          .onValue
-          .listen((_) {
-        ref.invalidateSelf();
-      });
-      ref.onDispose(() => sub.cancel());
+final vendorOrdersListProvider = StreamProvider<List<VendorOrder>>((ref) {
+  final auth = ref.watch(firebaseAuthProvider);
+  final userId = auth.currentUser?.uid;
 
-      final snapshot = await db
-          .ref('orders')
-          .orderByChild('vendor_id')
-          .equalTo(userId)
-          .get();
-      if (snapshot.exists && snapshot.value is Map) {
-        final data = snapshot.value as Map;
-        final list = data.entries.map((e) {
-          final map = Map<String, dynamic>.from(e.value as Map);
-          map['id'] ??= e.key;
-          return VendorOrder.fromJson(map);
-        }).toList();
-        if (list.isNotEmpty) return list;
-      }
+  if (userId == null) {
+    if (kDebugMode && AppConfig.enableDemoAuth) {
+      return Stream.value(ref.watch(demoDataServiceProvider).vendorOrders);
     }
-  } catch (_) {}
-  return demoData.vendorOrders;
+    return Stream.value(const []);
+  }
+
+  final db = ref.watch(firebaseDatabaseProvider);
+  final controller = StreamController<List<VendorOrder>>();
+  final primaryMap = <String, VendorOrder>{};
+  final secondaryMap = <String, VendorOrder>{};
+
+  void emitMerged() {
+    if (controller.isClosed) return;
+    final merged = <String, VendorOrder>{...secondaryMap, ...primaryMap};
+    final result = merged.values.toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    controller.add(result);
+  }
+
+  final subPrimary = db
+      .ref('orders')
+      .orderByChild('vendor_id')
+      .equalTo(userId)
+      .onValue
+      .listen(
+    (event) {
+      primaryMap.clear();
+      final val = event.snapshot.value;
+      if (val is Map) {
+        for (final e in val.entries) {
+          if (e.value is! Map) continue;
+          final map = Map<String, dynamic>.from(e.value as Map);
+          map['id'] ??= e.key.toString();
+          primaryMap[map['id'].toString()] = VendorOrder.fromJson(map);
+        }
+      }
+      emitMerged();
+    },
+    onError: (Object e) {
+      debugPrint('[VendorOrdersList] Primary query error: $e');
+      emitMerged();
+    },
+  );
+
+  final subIndex = db.ref('vendor_orders/$userId').onValue.listen(
+    (event) async {
+      final nextSecondary = <String, VendorOrder>{};
+      final val = event.snapshot.value;
+      if (val is Map) {
+        for (final orderKey in val.keys) {
+          final idStr = orderKey.toString();
+          if (primaryMap.containsKey(idStr)) continue;
+          try {
+            final oSnap = await db.ref('orders/$idStr').get();
+            if (oSnap.exists && oSnap.value is Map) {
+              final map = Map<String, dynamic>.from(oSnap.value as Map);
+              map['id'] ??= idStr;
+              nextSecondary[idStr] = VendorOrder.fromJson(map);
+            }
+          } catch (e) {
+            debugPrint('[VendorOrdersList] Secondary order fetch error: $e');
+          }
+        }
+      }
+      secondaryMap
+        ..clear()
+        ..addAll(nextSecondary);
+      emitMerged();
+    },
+    onError: (Object e) {
+      debugPrint('[VendorOrdersList] Index stream error: $e');
+      emitMerged();
+    },
+  );
+
+  ref.onDispose(() {
+    subPrimary.cancel();
+    subIndex.cancel();
+    controller.close();
+  });
+
+  return controller.stream;
 });
 
 // ── Vendor Product CRUD Service ─────────────────────────────────────────────
@@ -139,6 +267,11 @@ class VendorProductService {
   Future<String> addMeal(Map<String, dynamic> data) async {
     final currentUser = _auth?.currentUser;
     final userId = currentUser?.uid;
+    UserProfile? profile;
+    try {
+      profile = _ref.read(currentProfileProvider);
+    } catch (_) {}
+    final isAdmin = profile?.isAdmin == true;
 
     final name = (data['name'] as String?)?.trim() ?? '';
     final price = (data['price'] as num?)?.toDouble() ?? 0.0;
@@ -147,6 +280,11 @@ class VendorProductService {
     }
     if (price <= 0) {
       throw Exception('سعر الوجبة يجب أن يكون أكبر من صفر.');
+    }
+
+    final imageUrl = data['image_url']?.toString() ?? '';
+    if (imageUrl.length > 500000) {
+      throw Exception('حجم الصورة كبير جداً. يرجى اختيار صورة أصغر.');
     }
 
     final productId = data['id'] as String? ??
@@ -159,20 +297,19 @@ class VendorProductService {
       'vendor_id': userId ?? data['vendor_id'] ?? 'demo-vendor-omahmed-002',
       'is_deleted': false,
       'is_available': data['is_available'] as bool? ?? true,
+      // Vendors cannot self-promote products as Admin featured via RTDB rules
+      'is_featured': isAdmin ? (data['is_featured'] == true) : false,
       'created_at': nowIso,
       'updated_at': nowIso,
     };
 
-    // Save in Firebase Realtime Database
     try {
       await _db?.ref('products/$productId').set(fullData);
     } catch (e) {
-      // Firebase fallback / offline mode
+      debugPrint('[VendorProductService] addMeal RTDB error: $e');
     }
 
-    // Save in Local In-Memory Demo Data
     _demoData.addOrUpdateProduct(fullData);
-
     _invalidateProductProviders();
     return productId;
   }
@@ -190,7 +327,6 @@ class VendorProductService {
     final userId = profile?.id ?? currentUser?.uid;
     final isAdmin = profile?.isAdmin == true;
 
-    // Security Check: Verify ownership in Firebase or DemoData
     String? ownerVendorId;
     try {
       final snap = await _db?.ref('products/$productId').get();
@@ -223,8 +359,19 @@ class VendorProductService {
       throw Exception('سعر الوجبة يجب أن يكون أكبر من صفر.');
     }
 
+    final imageUrl = updates['image_url']?.toString() ?? '';
+    if (imageUrl.length > 500000) {
+      throw Exception('حجم الصورة كبير جداً. يرجى اختيار صورة أصغر.');
+    }
+
+    final sanitizedUpdates = Map<String, dynamic>.from(updates);
+    if (!isAdmin) {
+      sanitizedUpdates.remove('is_featured');
+      sanitizedUpdates.remove('vendor_id');
+    }
+
     final updatePayload = {
-      ...updates,
+      ...sanitizedUpdates,
       'id': productId,
       'updated_at': DateTime.now().toIso8601String(),
     };
@@ -234,13 +381,11 @@ class VendorProductService {
     } catch (_) {}
 
     _demoData.addOrUpdateProduct(updatePayload);
-
     _invalidateProductProviders();
   }
 
   /// Checks if the meal is referenced in any historical order
   Future<bool> hasHistoricalOrders(String productId) async {
-    // 1. Check local in-memory orders
     final demoOrders = _demoData.customerOrders;
     for (final order in demoOrders) {
       if (order.items.any((item) => item['product_id'] == productId)) {
@@ -254,17 +399,18 @@ class VendorProductService {
       }
     }
 
-    // 2. Check Firebase orders
     try {
       final snap = await _db?.ref('orders').get();
       if (snap != null && snap.exists && snap.value is Map) {
         final ordersMap = snap.value as Map;
         for (final o in ordersMap.values) {
-          if (o is Map && o['order_items'] is List) {
-            final items = o['order_items'] as List;
-            for (final item in items) {
-              if (item is Map && item['product_id'] == productId) {
-                return true;
+          if (o is Map) {
+            final rawItems = o['items'] ?? o['order_items'];
+            if (rawItems is List) {
+              for (final item in rawItems) {
+                if (item is Map && item['product_id'] == productId) {
+                  return true;
+                }
               }
             }
           }
@@ -285,7 +431,6 @@ class VendorProductService {
     final userId = profile?.id ?? currentUser?.uid;
     final isAdmin = profile?.isAdmin == true;
 
-    // Security Verification: Meal MUST belong to the authenticated vendor (or admin)
     String? ownerVendorId;
     try {
       final snap = await _db?.ref('products/$productId').get();
@@ -318,14 +463,11 @@ class VendorProductService {
       'updated_at': nowIso,
     };
 
-    // 1. Soft-deletion in Firebase: preserves historical order records completely
     try {
       await _db?.ref('products/$productId').update(deletionUpdate);
     } catch (_) {}
 
-    // 2. Remove from active local catalog
     _demoData.deleteProduct(productId);
-
     _invalidateProductProviders();
     return true;
   }
@@ -347,114 +489,128 @@ final vendorProductServiceProvider = Provider<VendorProductService>((ref) {
 
 // ── Vendor Products ────────────────────────────────────────────────────────────
 
-final myProductsProvider =
-    FutureProvider<List<Map<String, dynamic>>>((ref) async {
-  final demoData = ref.watch(demoDataServiceProvider);
-  try {
-    final auth = ref.watch(firebaseAuthProvider);
-    final userId = auth.currentUser?.uid;
-    if (userId != null) {
-      final db = ref.watch(firebaseDatabaseProvider);
-      // Realtime listener: any product update pushes immediately
-      final sub = db
-          .ref('products')
-          .orderByChild('vendor_id')
-          .equalTo(userId)
-          .onValue
-          .listen((_) {
-        ref.invalidateSelf();
-      });
-      ref.onDispose(() => sub.cancel());
-
-      final snapshot = await db
-          .ref('products')
-          .orderByChild('vendor_id')
-          .equalTo(userId)
-          .get();
-      if (snapshot.exists && snapshot.value is Map) {
-        final data = snapshot.value as Map;
-        final list = data.entries.map((e) {
-          final map = Map<String, dynamic>.from(e.value as Map);
-          map['id'] ??= e.key;
-          return map;
-        }).where((p) => p['is_deleted'] != true).toList();
-        return list;
-      } else {
-        return <Map<String, dynamic>>[];
-      }
+final myProductsProvider = StreamProvider<List<Map<String, dynamic>>>((ref) {
+  final auth = ref.watch(firebaseAuthProvider);
+  final userId = auth.currentUser?.uid;
+  if (userId == null) {
+    if (kDebugMode && AppConfig.enableDemoAuth) {
+      return Stream.value(
+        ref
+            .watch(demoDataServiceProvider)
+            .rawProducts
+            .where((p) => p['is_deleted'] != true)
+            .toList(),
+      );
     }
-  } catch (_) {}
-  return demoData.rawProducts.where((p) => p['is_deleted'] != true).toList();
+    return Stream.value(const []);
+  }
+
+  final db = ref.watch(firebaseDatabaseProvider);
+  final controller = StreamController<List<Map<String, dynamic>>>();
+  final sub = db
+      .ref('products')
+      .orderByChild('vendor_id')
+      .equalTo(userId)
+      .onValue
+      .listen(
+    (event) {
+      if (controller.isClosed) return;
+      final val = event.snapshot.value;
+      if (val is Map) {
+        final items = val.entries
+            .where((e) => e.value is Map)
+            .map((e) {
+              final map = Map<String, dynamic>.from(e.value as Map);
+              map['id'] ??= e.key.toString();
+              return map;
+            })
+            .where((p) => p['is_deleted'] != true)
+            .toList();
+        controller.add(items);
+      } else {
+        controller.add(const []);
+      }
+    },
+    onError: (Object e) {
+      debugPrint('[MyProducts] Firebase stream error: $e');
+      if (!controller.isClosed) controller.add(const []);
+    },
+  );
+
+  ref.onDispose(() {
+    sub.cancel();
+    controller.close();
+  });
+
+  return controller.stream;
 });
 
-// ── Vendor Earnings ────────────────────────────────────────────────────────────
+// ── Vendor Earnings (Real Revenue Minus Platform Commission, Never Fake) ──────
 
 class VendorEarnings {
   VendorEarnings({
     this.todayTotal = 0,
     this.weekTotal = 0,
     this.monthTotal = 0,
+    this.grossTotal = 0,
+    this.commissionRatePercent = 10.0,
+    this.commissionAmount = 0,
+    this.netTotal = 0,
     this.totalOrders = 0,
   });
+
   final double todayTotal;
   final double weekTotal;
   final double monthTotal;
+  final double grossTotal;
+  final double commissionRatePercent;
+  final double commissionAmount;
+  final double netTotal;
   final int totalOrders;
 }
 
 final vendorEarningsProvider = FutureProvider<VendorEarnings>((ref) async {
-  final demoData = ref.watch(demoDataServiceProvider);
-  try {
-    final auth = ref.watch(firebaseAuthProvider);
-    final userId = auth.currentUser?.uid;
-    if (userId != null) {
-      final db = ref.watch(firebaseDatabaseProvider);
-      final snapshot = await db
-          .ref('orders')
-          .orderByChild('vendor_id')
-          .equalTo(userId)
-          .get();
-      if (snapshot.exists && snapshot.value is Map) {
-        final data = snapshot.value as Map;
-        final now = DateTime.now();
-        final todayStart = DateTime(now.year, now.month, now.day);
-        final weekStart = now.subtract(const Duration(days: 7));
-        final monthStart = DateTime(now.year, now.month, 1);
+  final orders = await ref.watch(vendorOrdersListProvider.future);
+  final userId = ref.watch(firebaseAuthProvider).currentUser?.uid ?? '';
+  final settings = ref.watch(appSettingsProvider).asData?.value ?? const {};
+  final commissionRate =
+      (settings['commission_rate_percent'] as num?)?.toDouble() ?? 10.0;
 
-        double todayTotal = 0, weekTotal = 0, monthTotal = 0;
-        int count = 0;
-
-        for (final entry in data.entries) {
-          final o = Map<String, dynamic>.from(entry.value as Map);
-          if (o['status'] == 'cancelled') continue;
-          count++;
-          final amount = (o['total_amount'] as num?)?.toDouble() ?? 0.0;
-          final dt =
-              DateTime.tryParse(o['created_at']?.toString() ?? '') ?? now;
-          if (dt.isAfter(todayStart)) todayTotal += amount;
-          if (dt.isAfter(weekStart)) weekTotal += amount;
-          if (dt.isAfter(monthStart)) monthTotal += amount;
-        }
-
-        return VendorEarnings(
-          todayTotal: todayTotal,
-          weekTotal: weekTotal,
-          monthTotal: monthTotal,
-          totalOrders: count,
-        );
-      }
-    }
-  } catch (_) {}
-
-  final demoOrders = demoData.vendorOrders;
-  double sum = 0;
-  for (final o in demoOrders) {
-    sum += o.totalAmount;
+  if (orders.isEmpty) {
+    return VendorEarnings(commissionRatePercent: commissionRate);
   }
+
+  final now = DateTime.now();
+  final todayStart = DateTime(now.year, now.month, now.day);
+  final weekStart = now.subtract(const Duration(days: 7));
+  final monthStart = DateTime(now.year, now.month, 1);
+
+  double todayTotal = 0, weekTotal = 0, monthTotal = 0, grossTotal = 0;
+  int count = 0;
+
+  for (final order in orders) {
+    if (order.status == 'cancelled' || order.status == 'rejected') continue;
+    count++;
+    final share = userId.isNotEmpty
+        ? order.subtotalForVendor(userId)
+        : order.totalAmount;
+    grossTotal += share;
+    if (order.createdAt.isAfter(todayStart)) todayTotal += share;
+    if (order.createdAt.isAfter(weekStart)) weekTotal += share;
+    if (order.createdAt.isAfter(monthStart)) monthTotal += share;
+  }
+
+  final commissionAmount = grossTotal * (commissionRate / 100.0);
+  final netTotal = (grossTotal - commissionAmount).clamp(0.0, double.infinity);
+
   return VendorEarnings(
-    todayTotal: 645.0,
-    weekTotal: sum,
-    monthTotal: 4850.0,
-    totalOrders: demoOrders.length + 18,
+    todayTotal: todayTotal,
+    weekTotal: weekTotal,
+    monthTotal: monthTotal,
+    grossTotal: grossTotal,
+    commissionRatePercent: commissionRate,
+    commissionAmount: commissionAmount,
+    netTotal: netTotal,
+    totalOrders: count,
   );
 });

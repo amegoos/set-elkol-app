@@ -20,8 +20,7 @@ class ProfileScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final authState = ref.watch(authProvider);
-    final profile = authState.profile;
+    final profile = ref.watch(currentProfileProvider);
     final currentLocale = ref.watch(localeProvider);
     final isAr = currentLocale.languageCode == 'ar';
 
@@ -121,6 +120,11 @@ class ProfileScreen extends ConsumerWidget {
               title: isAr ? 'حسابي' : 'Account',
               items: [
                 _MenuItem(
+                  icon: Icons.edit_outlined,
+                  label: isAr ? 'تعديل الحساب' : 'Edit Profile',
+                  onTap: () => context.push(RouteNames.editProfile),
+                ),
+                _MenuItem(
                   icon: Icons.favorite_border,
                   label: isAr ? 'المفضلة' : 'Favorites',
                   onTap: () =>
@@ -211,8 +215,8 @@ class ProfileScreen extends ConsumerWidget {
                 _MenuItem(
                   icon: Icons.support_agent_outlined,
                   label: isAr
-                      ? 'المساعدة والدعم (Gmail & اتصالات)'
-                      : 'Help & Support (Gmail & Calls)',
+                      ? 'المساعدة والدعم الفني'
+                      : 'Help & Support',
                   onTap: () {
                     debugPrint(
                         '>>> [ProfileScreen] Help & Support tapped! <<<');

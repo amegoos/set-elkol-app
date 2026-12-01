@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+
+import '../../../../core/extensions/build_context_ext.dart';
 import '../../../../core/theme/app_colors.dart';
-import '../../../../core/theme/app_typography.dart';
 import '../../../../core/theme/app_radius.dart';
+import '../../../../core/theme/app_typography.dart';
 import '../../../../core/widgets/app_loading.dart';
 import '../providers/customer_providers.dart';
 
@@ -15,28 +17,28 @@ class OrdersScreen extends ConsumerWidget {
     final ordersAsync = ref.watch(customerOrdersProvider);
 
     return Scaffold(
-      backgroundColor: AppColors.background,
-      appBar: AppBar(title: const Text('طلباتي')),
+      backgroundColor: context.scaffoldBg,
+      appBar: AppBar(title: Text(context.tr('طلباتي', 'My Orders'))),
       body: ordersAsync.when(
         data: (orders) {
           if (orders.isEmpty) {
-            return const AppEmptyWidget(
-              message: 'لا توجد طلبات حتى الآن\nابدأ باستكشاف البائعين',
+            return AppEmptyWidget(
+              message: context.tr(
+                'لا توجد طلبات حتى الآن\nابدئي باستكشاف مطابخ ست الكل',
+                'No orders yet\nStart exploring authentic home kitchens',
+              ),
               icon: Icons.receipt_long_outlined,
             );
           }
           return ListView.builder(
             padding: const EdgeInsets.all(16),
             itemCount: orders.length,
-            itemBuilder: (_, i) {
-              final order = orders[i];
-              return _OrderCard(order: order);
-            },
+            itemBuilder: (_, i) => _OrderCard(order: orders[i]),
           );
         },
         loading: () => const AppLoadingSpinner(),
         error: (e, _) => AppErrorWidget(
-          message: 'تعذر تحميل الطلبات',
+          message: context.tr('تعذر تحميل الطلبات', 'Could not load orders'),
           onRetry: () => ref.invalidate(customerOrdersProvider),
         ),
       ),
@@ -57,32 +59,38 @@ class _OrderCard extends StatelessWidget {
       case 'preparing':
         return AppColors.preparingStatus;
       case 'ready':
+      case 'out_for_delivery':
         return AppColors.readyStatus;
+      case 'completed':
       case 'delivered':
         return AppColors.completedStatus;
       case 'cancelled':
+      case 'rejected':
         return AppColors.cancelledStatus;
       default:
         return AppColors.textSecondary;
     }
   }
 
-  String get _statusLabel {
+  String _statusLabel(BuildContext context) {
     switch (order.status) {
       case 'pending':
-        return 'في الانتظار';
+        return context.tr('في الانتظار', 'Pending');
       case 'accepted':
-        return 'مقبول';
+        return context.tr('مقبول', 'Accepted');
       case 'preparing':
-        return 'قيد التحضير';
+        return context.tr('قيد التحضير', 'Preparing');
       case 'ready':
-        return 'جاهز';
+        return context.tr('جاهز', 'Ready');
       case 'out_for_delivery':
-        return 'في الطريق';
+        return context.tr('في الطريق', 'Out for Delivery');
+      case 'completed':
       case 'delivered':
-        return 'تم التسليم';
+        return context.tr('مكتمل', 'Completed');
       case 'cancelled':
-        return 'ملغي';
+        return context.tr('ملغي', 'Cancelled');
+      case 'rejected':
+        return context.tr('مرفوض', 'Rejected');
       default:
         return order.status;
     }
@@ -90,15 +98,20 @@ class _OrderCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final itemCount = order.items.fold<int>(
+      0,
+      (sum, it) => sum + ((it['quantity'] as num?)?.toInt() ?? 1),
+    );
+
     return GestureDetector(
       onTap: () => context.push('/my-orders/${order.id}'),
       child: Container(
         margin: const EdgeInsets.only(bottom: 12),
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
-          color: AppColors.surface,
+          color: context.cardBg,
           borderRadius: AppRadius.card,
-          border: Border.all(color: AppColors.cardBorder),
+          border: Border.all(color: context.borderCol),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -106,57 +119,70 @@ class _OrderCard extends StatelessWidget {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  order.vendorName ?? 'بائع',
-                  style: AppTypography.titleSmall,
+                Expanded(
+                  child: Text(
+                    order.orderNumber != null
+                        ? '#${order.orderNumber} • ${order.vendorName ?? context.tr('مطبخ ست الكل', 'Set El Kol Kitchen')}'
+                        : (order.vendorName ??
+                            context.tr('مطبخ ست الكل', 'Set El Kol Kitchen')),
+                    style: AppTypography.titleSmall
+                        .copyWith(color: context.textPrimary),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
+                const SizedBox(width: 8),
                 Container(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                   decoration: BoxDecoration(
-                    color: _statusColor.withOpacity(0.1),
-                    borderRadius: BorderRadius.circular(20),
+                    color: _statusColor.withValues(alpha: 0.14),
+                    borderRadius: AppRadius.chip,
                   ),
                   child: Text(
-                    _statusLabel,
-                    style:
-                        AppTypography.labelSmall.copyWith(color: _statusColor),
+                    _statusLabel(context),
+                    style: AppTypography.labelSmall.copyWith(
+                      color: _statusColor,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                 ),
               ],
             ),
             const SizedBox(height: 8),
-            Text(
-              '${order.totalAmount.toStringAsFixed(0)} ج.م',
-              style:
-                  AppTypography.titleMedium.copyWith(color: AppColors.primary),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              _formatDate(order.createdAt),
-              style: AppTypography.bodySmall
-                  .copyWith(color: AppColors.textSecondary),
-            ),
-            const SizedBox(height: 8),
-            const Row(
-              mainAxisAlignment: MainAxisAlignment.end,
+            if (itemCount > 0)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Text(
+                  context.tr('$itemCount وجبة', '$itemCount item(s)'),
+                  style: AppTypography.bodySmall
+                      .copyWith(color: context.textSecondary),
+                ),
+              ),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Icon(Icons.map_outlined, size: 14, color: AppColors.primary),
-                SizedBox(width: 4),
-                Text('تتبع الطلب بالخريطة ❯',
-                    style: TextStyle(
-                        color: AppColors.primary,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 12)),
+                Text(
+                  '${order.totalAmount.toStringAsFixed(0)} ${context.tr('ج.م', 'EGP')}',
+                  style: AppTypography.priceTag,
+                ),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    context.tr('التفاصيل والتتبع ›', 'Track Details ›'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTypography.labelSmall.copyWith(
+                      color: AppColors.primary,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
               ],
             ),
           ],
         ),
       ),
     );
-  }
-
-  String _formatDate(DateTime dt) {
-    return '${dt.day}/${dt.month}/${dt.year} — ${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
   }
 }

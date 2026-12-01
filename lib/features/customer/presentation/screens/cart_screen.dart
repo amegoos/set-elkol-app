@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../../core/extensions/build_context_ext.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_radius.dart';
 import '../../../../core/theme/app_typography.dart';
@@ -18,380 +19,212 @@ class CartScreen extends ConsumerWidget {
     final cart = ref.watch(cartProvider);
 
     return Scaffold(
-      backgroundColor: AppColors.background,
+      backgroundColor: context.scaffoldBg,
       appBar: AppBar(
-        title: const Text('سلة المشتريات'),
+        title: Text(context.tr('سلة المشتريات', 'My Cart')),
         actions: [
           if (!cart.isEmpty)
             TextButton(
-              onPressed: () {
-                showDialog(
-                  context: context,
-                  builder: (ctx) => AlertDialog(
-                    title: const Text('تفريغ السلة'),
-                    content: const Text(
-                        'هل أنت متأكد من رغبتك في حذف جميع الأصناف من السلة؟'),
-                    actions: [
-                      TextButton(
-                        onPressed: () => Navigator.pop(ctx),
-                        child: const Text('إلغاء'),
-                      ),
-                      TextButton(
-                        onPressed: () {
-                          ref.read(cartProvider.notifier).clear();
-                          Navigator.pop(ctx);
-                        },
-                        child: const Text('تفريغ',
-                            style: TextStyle(color: AppColors.error)),
-                      ),
-                    ],
-                  ),
-                );
-              },
-              child: const Text('إفراغ السلة',
-                  style: TextStyle(color: AppColors.error)),
+              onPressed: () => ref.read(cartProvider.notifier).clear(),
+              child: Text(
+                context.tr('إفراغ', 'Clear'),
+                style: const TextStyle(color: AppColors.error),
+              ),
             ),
         ],
       ),
       body: cart.isEmpty
-          ? const AppEmptyWidget(
-              message:
-                  'سلتك فارغة حالياً\nتصفحي واختاري أشهى الأكلات من أمهاتنا',
-              icon: Icons.shopping_basket_outlined,
+          ? AppEmptyWidget(
+              message: context.tr(
+                'سلتك فارغة حالياً\nأضيفي وجبات بيتية شهية من الرئيسية',
+                'Your cart is empty\nAdd delicious homemade dishes from Home',
+              ),
+              icon: Icons.shopping_cart_outlined,
             )
           : Column(
               children: [
-                // Multi-Vendor / Single-Vendor Info Banner
                 if (cart.isMultiVendor)
                   Container(
                     width: double.infinity,
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 16, vertical: 10),
+                    margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                    padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        colors: [
-                          AppColors.primary.withOpacity(0.12),
-                          AppColors.accent.withOpacity(0.08),
-                        ],
-                      ),
-                      border: Border(
-                        bottom: BorderSide(
-                            color: AppColors.primary.withOpacity(0.2)),
-                      ),
+                      color: AppColors.primary.withValues(alpha: 0.1),
+                      borderRadius: AppRadius.medium,
                     ),
                     child: Row(
                       children: [
-                        Container(
-                          padding: const EdgeInsets.all(6),
-                          decoration: BoxDecoration(
-                            color: AppColors.primary,
-                            shape: BoxShape.circle,
-                          ),
-                          child: const Icon(Icons.storefront,
-                              color: Colors.white, size: 16),
-                        ),
-                        const SizedBox(width: 10),
+                        const Icon(Icons.store_rounded,
+                            color: AppColors.primary, size: 18),
+                        const SizedBox(width: 8),
                         Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'طلب موحد من ${cart.vendorIds.length} مطابخ مختلفة (Multi-Vendor)',
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 12,
-                                  color: AppColors.primary,
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              const Text(
-                                'ستصلك وجباتك معاً في عملية دفع واحدة وتوصيل موحد 🛵',
-                                style: TextStyle(
-                                    fontSize: 11,
-                                    color: AppColors.textSecondary),
-                              ),
-                            ],
+                          child: Text(
+                            context.tr(
+                              'طلبك يجمع أصنافاً من ${cart.vendorIds.length} مطابخ في فاتورة واحدة',
+                              'Combining dishes from ${cart.vendorIds.length} kitchens in one order',
+                            ),
+                            style: AppTypography.bodySmall
+                                .copyWith(color: context.textPrimary),
                           ),
                         ),
                       ],
                     ),
                   ),
-
                 Expanded(
-                  child: ListView(
+                  child: ListView.separated(
                     padding: const EdgeInsets.all(16),
-                    children: [
-                      // Items grouped by Vendor
-                      ...cart.itemsByVendor.entries.map((entry) {
-                        final items = entry.value;
-                        final vendorName =
-                            items.firstOrNull?.product.vendorName ??
-                                'مطبخ بيتي مصري';
+                    itemCount: cart.items.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 12),
+                    itemBuilder: (_, idx) {
+                      final entry = cart.items.values.elementAt(idx);
+                      final product = entry.product;
+                      final maxQty = product.availableQuantity ?? 50;
 
-                        return Container(
-                          margin: const EdgeInsets.only(bottom: 16),
-                          decoration: BoxDecoration(
-                            color: AppColors.surface,
-                            borderRadius: AppRadius.card,
-                            border: Border.all(color: AppColors.cardBorder),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withOpacity(0.03),
-                                blurRadius: 6,
-                                offset: const Offset(0, 2),
+                      return Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: context.cardBg,
+                          borderRadius: AppRadius.card,
+                          border: Border.all(color: context.borderCol),
+                        ),
+                        child: Row(
+                          children: [
+                            ClipRRect(
+                              borderRadius: AppRadius.medium,
+                              child: AppSmartImage(
+                                imageUrl: product.imageUrl ?? '',
+                                width: 68,
+                                height: 68,
+                                fit: BoxFit.cover,
                               ),
-                            ],
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              // Vendor Header
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 14, vertical: 10),
-                                decoration: BoxDecoration(
-                                  color: AppColors.background,
-                                  borderRadius: const BorderRadius.vertical(
-                                      top: Radius.circular(16)),
-                                  border: Border(
-                                    bottom:
-                                        BorderSide(color: AppColors.cardBorder),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    context.isAr
+                                        ? product.name
+                                        : (product.nameEn ?? product.name),
+                                    style: AppTypography.titleSmall
+                                        .copyWith(color: context.textPrimary),
                                   ),
-                                ),
-                                child: Row(
-                                  children: [
-                                    const Icon(Icons.soup_kitchen_outlined,
-                                        size: 18, color: AppColors.primary),
-                                    const SizedBox(width: 8),
-                                    Expanded(
-                                      child: Text(
-                                        vendorName,
-                                        style:
-                                            AppTypography.titleSmall.copyWith(
-                                          fontWeight: FontWeight.bold,
-                                          color: AppColors.textPrimary,
-                                        ),
-                                      ),
-                                    ),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 8, vertical: 3),
-                                      decoration: BoxDecoration(
-                                        color: AppColors.primaryLight
-                                            .withOpacity(0.3),
-                                        borderRadius: BorderRadius.circular(12),
-                                      ),
-                                      child: Text(
-                                        '${items.length} ${items.length == 1 ? 'صنف' : 'أصناف'}',
-                                        style: const TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.bold,
-                                          color: AppColors.primary,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
+                                  Text(
+                                    product.vendorName,
+                                    style: AppTypography.bodySmall
+                                        .copyWith(color: context.textSecondary),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    '${(product.effectivePrice * entry.quantity).toStringAsFixed(0)} ${context.tr('ج.م', 'EGP')}',
+                                    style: AppTypography.priceTag,
+                                  ),
+                                ],
                               ),
-
-                              // Items in this vendor
-                              ...items.map((item) {
-                                return Padding(
-                                  padding: const EdgeInsets.all(12),
-                                  child: Row(
-                                    children: [
-                                      ClipRRect(
-                                        borderRadius: BorderRadius.circular(10),
-                                        child: AppSmartImage(
-                                          imageUrl: item.product.imageUrl,
-                                          width: 70,
-                                          height: 70,
-                                          fit: BoxFit.cover,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 12),
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              item.product.name,
-                                              style: AppTypography.titleSmall
-                                                  .copyWith(
-                                                fontWeight: FontWeight.bold,
-                                              ),
-                                              maxLines: 2,
-                                              overflow: TextOverflow.ellipsis,
-                                            ),
-                                            const SizedBox(height: 4),
-                                            Text(
-                                              '${item.product.price.toStringAsFixed(0)} ج.م للوجبة',
-                                              style: AppTypography.labelMedium
-                                                  .copyWith(
-                                                color: AppColors.primary,
-                                                fontWeight: FontWeight.w600,
-                                              ),
-                                            ),
-                                            const SizedBox(height: 2),
-                                            Text(
-                                              'الإجمالي: ${(item.product.price * item.quantity).toStringAsFixed(0)} ج.م',
-                                              style: const TextStyle(
-                                                fontSize: 11,
-                                                color: AppColors.textSecondary,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                      // Quantity controls
-                                      Container(
-                                        decoration: BoxDecoration(
-                                          color: AppColors.background,
-                                          borderRadius:
-                                              BorderRadius.circular(20),
-                                          border: Border.all(
-                                              color: AppColors.cardBorder),
-                                        ),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            IconButton(
-                                              icon: const Icon(Icons.remove,
-                                                  size: 16),
-                                              onPressed: () => ref
-                                                  .read(cartProvider.notifier)
-                                                  .updateQuantity(
-                                                      item.product.id,
-                                                      item.quantity - 1),
-                                              padding: EdgeInsets.zero,
-                                              constraints: const BoxConstraints(
-                                                  minWidth: 28, minHeight: 28),
-                                            ),
-                                            Padding(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                      horizontal: 4),
-                                              child: Text(
-                                                '${item.quantity}',
-                                                style: AppTypography.titleSmall
-                                                    .copyWith(
-                                                  fontWeight: FontWeight.bold,
-                                                ),
-                                              ),
-                                            ),
-                                            IconButton(
-                                              icon: const Icon(Icons.add,
-                                                  size: 16),
-                                              onPressed: () => ref
-                                                  .read(cartProvider.notifier)
-                                                  .updateQuantity(
-                                                      item.product.id,
-                                                      item.quantity + 1),
-                                              padding: EdgeInsets.zero,
-                                              constraints: const BoxConstraints(
-                                                  minWidth: 28, minHeight: 28),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ],
+                            ),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  icon: Icon(
+                                    entry.quantity == 1
+                                        ? Icons.delete_outline
+                                        : Icons.remove_circle_outline,
+                                    color: entry.quantity == 1
+                                        ? AppColors.error
+                                        : context.textSecondary,
                                   ),
-                                );
-                              }),
-                            ],
-                          ),
-                        );
-                      }),
-                    ],
+                                  onPressed: () => ref
+                                      .read(cartProvider.notifier)
+                                      .updateQuantity(
+                                          product.id, entry.quantity - 1),
+                                ),
+                                Text(
+                                  '${entry.quantity}',
+                                  style: AppTypography.titleSmall
+                                      .copyWith(color: context.textPrimary),
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.add_circle_outline,
+                                      color: AppColors.primary),
+                                  onPressed: entry.quantity < maxQty
+                                      ? () => ref
+                                          .read(cartProvider.notifier)
+                                          .updateQuantity(
+                                              product.id, entry.quantity + 1)
+                                      : null,
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      );
+                    },
                   ),
                 ),
-
-                // Order summary + Checkout Button
                 Container(
-                  padding: const EdgeInsets.all(20),
+                  padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
-                    color: AppColors.surface,
-                    borderRadius:
-                        const BorderRadius.vertical(top: Radius.circular(24)),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withOpacity(0.07),
-                        blurRadius: 18,
-                        offset: const Offset(0, -4),
-                      ),
-                    ],
+                    color: context.cardBg,
+                    border: Border(top: BorderSide(color: context.borderCol)),
                   ),
-                  child: Column(
-                    children: [
-                      // Subtotal
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Text('المجموع الفرعي',
-                              style: TextStyle(color: AppColors.textSecondary)),
-                          Text(
-                            '${cart.subtotal.toStringAsFixed(0)} ج.م',
-                            style: AppTypography.titleSmall
-                                .copyWith(fontWeight: FontWeight.w600),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      // Delivery fee
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Row(
-                            children: [
-                              const Text('رسوم التوصيل',
-                                  style: TextStyle(
-                                      color: AppColors.textSecondary)),
-                              if (cart.isMultiVendor)
-                                const Text(
-                                  ' (توصيل موحد)',
-                                  style: TextStyle(
-                                      fontSize: 11, color: AppColors.primary),
-                                ),
-                            ],
-                          ),
-                          Text(
-                            '${cart.estimatedDeliveryFee.toStringAsFixed(0)} ج.م',
-                            style: AppTypography.titleSmall.copyWith(
-                              color: cart.isFreeDelivery
-                                  ? AppColors.success
-                                  : null,
+                  child: SafeArea(
+                    top: false,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                context.tr('المجموع الفرعي', 'Subtotal'),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppTypography.bodyMedium
+                                    .copyWith(color: context.textSecondary),
+                              ),
                             ),
-                          ),
-                        ],
-                      ),
-                      const Divider(height: 20),
-                      // Grand Total
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            'الإجمالي المطلوب',
-                            style: AppTypography.titleMedium
-                                .copyWith(fontWeight: FontWeight.bold),
-                          ),
-                          Text(
-                            '${(cart.totalAfterDiscount + cart.estimatedDeliveryFee).toStringAsFixed(0)} ج.م',
-                            style: AppTypography.titleLarge.copyWith(
-                              color: AppColors.primary,
-                              fontWeight: FontWeight.bold,
+                            const SizedBox(width: 8),
+                            Text(
+                              '${cart.subtotal.toStringAsFixed(0)} ${context.tr('ج.م', 'EGP')}',
+                              style: AppTypography.titleMedium
+                                  .copyWith(color: context.textPrimary),
                             ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                context.tr('رسوم التوصيل التقديرية', 'Est. Delivery'),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppTypography.bodySmall
+                                    .copyWith(color: context.textSecondary),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              '${cart.estimatedDeliveryFee.toStringAsFixed(0)} ${context.tr('ج.م', 'EGP')}',
+                              style: AppTypography.bodySmall
+                                  .copyWith(color: context.textSecondary),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        AppButton(
+                          label: context.tr(
+                            'إتمام الطلب (${(cart.totalAfterDiscount + cart.estimatedDeliveryFee).toStringAsFixed(0)} ج.م)',
+                            'Proceed to Checkout (${(cart.totalAfterDiscount + cart.estimatedDeliveryFee).toStringAsFixed(0)} EGP)',
                           ),
-                        ],
-                      ),
-                      const SizedBox(height: 16),
-                      SafeArea(
-                        child: AppButton(
-                          label: 'إتمام الطلب (${cart.totalItems} وجبات)',
                           onPressed: () => context.push('/cart/checkout'),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ],

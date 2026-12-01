@@ -11,7 +11,7 @@ import '../../../../core/utils/validators.dart';
 import '../../../../core/widgets/app_button.dart';
 import '../providers/auth_provider.dart';
 
-/// Screen for entering an Egyptian phone number to receive an SMS OTP.
+/// Screen for entering an Egyptian phone number to receive a Firebase SMS OTP.
 class PhoneLoginScreen extends ConsumerStatefulWidget {
   const PhoneLoginScreen({super.key});
 
@@ -50,7 +50,10 @@ class _PhoneLoginScreenState extends ConsumerState<PhoneLoginScreen> {
     if (error != null) {
       context.showSnack(error, isError: true);
     } else {
-      context.showSnack('تم إرسال رمز التحقق بنجاح إلى هاتفك');
+      context.showSnack(context.tr(
+        'تم إرسال رمز التحقق بنجاح إلى هاتفك',
+        'Verification code sent to your phone',
+      ));
       context.push(RouteNames.phoneOtp, extra: formattedPhone);
     }
   }
@@ -60,13 +63,13 @@ class _PhoneLoginScreenState extends ConsumerState<PhoneLoginScreen> {
     final mediaQuery = MediaQuery.of(context);
 
     return Scaffold(
-      backgroundColor: AppColors.background,
+      backgroundColor: context.scaffoldBg,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         elevation: 0,
         leading: IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new_rounded,
-              color: AppColors.textPrimary),
+          icon: Icon(Icons.arrow_back_ios_new_rounded,
+              color: context.textPrimary),
           onPressed: () => context.pop(),
         ),
       ),
@@ -87,13 +90,13 @@ class _PhoneLoginScreenState extends ConsumerState<PhoneLoginScreen> {
                   children: [
                     const SizedBox(height: 10),
 
-                    // Icon / Illustration Badge
+                    // Icon Badge
                     Center(
                       child: Container(
                         width: 72,
                         height: 72,
                         decoration: BoxDecoration(
-                          color: AppColors.primary.withOpacity(0.1),
+                          color: AppColors.primary.withValues(alpha: 0.12),
                           shape: BoxShape.circle,
                         ),
                         child: const Icon(
@@ -108,10 +111,13 @@ class _PhoneLoginScreenState extends ConsumerState<PhoneLoginScreen> {
 
                     // Title
                     Text(
-                      'تسجيل الدخول برقم الموبايل',
+                      context.tr(
+                        'تسجيل الدخول برقم الموبايل',
+                        'Sign in with Mobile Number',
+                      ),
                       style: AppTypography.headlineMedium.copyWith(
                         fontWeight: FontWeight.w800,
-                        color: AppColors.textPrimary,
+                        color: context.textPrimary,
                       ),
                       textAlign: TextAlign.center,
                     ),
@@ -120,103 +126,37 @@ class _PhoneLoginScreenState extends ConsumerState<PhoneLoginScreen> {
 
                     // Subtitle
                     Text(
-                      'أدخل رقم هاتفك لتسجيل الدخول أو إنشاء حساب جديد في ست الكل',
+                      context.tr(
+                        'أدخل رقم هاتفك لتسجيل الدخول أو إنشاء حساب جديد في ست الكل',
+                        'Enter your Egyptian phone number to receive a verification code',
+                      ),
                       style: AppTypography.bodyMedium.copyWith(
-                        color: AppColors.textSecondary,
+                        color: context.textSecondary,
                         height: 1.5,
                       ),
                       textAlign: TextAlign.center,
                     ),
 
-                    const SizedBox(height: 24),
-
-                    // Quick test hint box
-                    InkWell(
-                      borderRadius: BorderRadius.circular(10),
-                      onTap: () {
-                        _phoneController.text = '01000000000';
-                        _sendOtp();
-                      },
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 14, vertical: 10),
-                        decoration: BoxDecoration(
-                          color: Colors.blue.shade50,
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: Colors.blue.shade200),
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(Icons.bolt_rounded,
-                                color: Colors.blue.shade800, size: 22),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    'تجربة فورية بدون انتظار رسائل:',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.bold,
-                                      color: Colors.blue.shade900,
-                                    ),
-                                  ),
-                                  Text(
-                                    '01000000000 (كود: 123456)',
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      color: Colors.blue.shade700,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 8, vertical: 4),
-                              decoration: BoxDecoration(
-                                color: Colors.blue.shade700,
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: const Text(
-                                'دخول ❯',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-
-                    const SizedBox(height: 20),
+                    const SizedBox(height: 28),
 
                     // Country Code & Phone Input Container
                     Container(
                       decoration: BoxDecoration(
-                        color: Colors.white,
+                        color: context.cardBg,
                         borderRadius: AppRadius.card,
-                        border: Border.all(color: AppColors.inputBorder),
+                        border: Border.all(color: context.borderCol),
                       ),
                       padding: const EdgeInsets.symmetric(
                           horizontal: 14, vertical: 4),
                       child: Row(
                         children: [
-                          // Country Code Selector (Egypt 🇪🇬 +20)
                           Container(
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 10, vertical: 8),
                             decoration: BoxDecoration(
-                              color: AppColors.surface,
+                              color: context.surfaceSubtle,
                               borderRadius: BorderRadius.circular(10),
-                              border: Border.all(
-                                  color:
-                                      AppColors.inputBorder.withOpacity(0.5)),
+                              border: Border.all(color: context.borderCol),
                             ),
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
@@ -228,16 +168,13 @@ class _PhoneLoginScreenState extends ConsumerState<PhoneLoginScreen> {
                                   _selectedCountryCode,
                                   style: AppTypography.labelLarge.copyWith(
                                     fontWeight: FontWeight.bold,
-                                    color: AppColors.textPrimary,
+                                    color: context.textPrimary,
                                   ),
                                 ),
                               ],
                             ),
                           ),
-
                           const SizedBox(width: 12),
-
-                          // Phone Number Input Field
                           Expanded(
                             child: TextFormField(
                               controller: _phoneController,
@@ -246,23 +183,30 @@ class _PhoneLoginScreenState extends ConsumerState<PhoneLoginScreen> {
                               style: AppTypography.bodyLarge.copyWith(
                                 fontWeight: FontWeight.w600,
                                 letterSpacing: 1.0,
+                                color: context.textPrimary,
                               ),
                               decoration: InputDecoration(
                                 border: InputBorder.none,
+                                enabledBorder: InputBorder.none,
+                                focusedBorder: InputBorder.none,
+                                filled: false,
                                 hintText: '01012345678',
                                 hintStyle: AppTypography.bodyLarge.copyWith(
-                                  color:
-                                      AppColors.textSecondary.withOpacity(0.5),
+                                  color: context.textMuted,
                                   letterSpacing: 0.5,
                                 ),
                               ),
                               validator: (v) {
                                 if (v == null || v.trim().isEmpty) {
-                                  return 'أدخل رقم الموبايل';
+                                  return context.tr(
+                                      'أدخل رقم الموبايل', 'Enter phone number');
                                 }
                                 if (!Validators.isValidEgyptianMobileNumber(
                                     v.trim())) {
-                                  return 'رقم مصري غير صحيح (010, 011, 012, 015)';
+                                  return context.tr(
+                                    'رقم مصري غير صحيح (010, 011, 012, 015)',
+                                    'Invalid Egyptian mobile number',
+                                  );
                                 }
                                 return null;
                               },
@@ -279,13 +223,18 @@ class _PhoneLoginScreenState extends ConsumerState<PhoneLoginScreen> {
                       padding: const EdgeInsets.symmetric(horizontal: 4),
                       child: Row(
                         children: [
-                          const Icon(Icons.info_outline,
-                              size: 16, color: AppColors.textSecondary),
+                          Icon(Icons.info_outline,
+                              size: 16, color: context.textSecondary),
                           const SizedBox(width: 6),
-                          Text(
-                            'مثال: 01012345678 أو 01123456789',
-                            style: AppTypography.bodySmall
-                                .copyWith(color: AppColors.textSecondary),
+                          Expanded(
+                            child: Text(
+                              context.tr(
+                                'مثال: 01012345678 أو 01123456789',
+                                'Example: 01012345678',
+                              ),
+                              style: AppTypography.bodySmall
+                                  .copyWith(color: context.textSecondary),
+                            ),
                           ),
                         ],
                       ),
@@ -295,7 +244,8 @@ class _PhoneLoginScreenState extends ConsumerState<PhoneLoginScreen> {
 
                     // Submit Button
                     AppButton(
-                      label: 'إرسال رمز التحقق',
+                      label:
+                          context.tr('إرسال رمز التحقق', 'Send Verification Code'),
                       icon: const Icon(Icons.send_rounded, size: 18),
                       isLoading: _isLoading,
                       onPressed: _sendOtp,
@@ -306,9 +256,12 @@ class _PhoneLoginScreenState extends ConsumerState<PhoneLoginScreen> {
                     // Notice
                     Center(
                       child: Text(
-                        'سنرسل لك رمز تأكيد مكون من 6 أرقام عبر رسالة SMS مجانية.',
+                        context.tr(
+                          'سنرسل لك رمز تأكيد مكون من 6 أرقام عبر رسالة SMS.',
+                          'We will send you a 6-digit SMS verification code.',
+                        ),
                         style: AppTypography.bodySmall.copyWith(
-                          color: AppColors.textSecondary,
+                          color: context.textSecondary,
                           height: 1.4,
                         ),
                         textAlign: TextAlign.center,

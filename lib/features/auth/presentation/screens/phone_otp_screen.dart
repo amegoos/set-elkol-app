@@ -3,21 +3,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import '../../../../core/constants/route_names.dart';
+
 import '../../../../core/extensions/build_context_ext.dart';
 import '../../../../core/theme/app_colors.dart';
-import '../../../../core/theme/app_radius.dart';
 import '../../../../core/theme/app_typography.dart';
 import '../../../../core/widgets/app_button.dart';
 import '../providers/auth_provider.dart';
 
-/// Screen for entering the 6-digit SMS verification OTP sent to the user's phone.
+/// OTP Verification Screen — validates the 6-digit Firebase SMS code.
 class PhoneOtpScreen extends ConsumerStatefulWidget {
-  const PhoneOtpScreen({
-    super.key,
-    required this.phone,
-  });
-
+  const PhoneOtpScreen({super.key, required this.phone});
   final String phone;
 
   @override
@@ -30,7 +25,6 @@ class _PhoneOtpScreenState extends ConsumerState<PhoneOtpScreen> {
   bool _isLoading = false;
   bool _isResending = false;
 
-  // Countdown timer for Resend Code (60s)
   Timer? _countdownTimer;
   int _secondsRemaining = 60;
   bool get _canResend => _secondsRemaining == 0;
@@ -38,7 +32,6 @@ class _PhoneOtpScreenState extends ConsumerState<PhoneOtpScreen> {
   @override
   void initState() {
     super.initState();
-    _otpController.text = '123456';
     _startCountdown();
   }
 
@@ -65,8 +58,13 @@ class _PhoneOtpScreenState extends ConsumerState<PhoneOtpScreen> {
   Future<void> _verifyOtp() async {
     final token = _otpController.text.trim();
     if (token.length < 6) {
-      context.showSnack('يرجى إدخال رمز التحقق المكون من 6 أرقام',
-          isError: true);
+      context.showSnack(
+        context.tr(
+          'يرجى إدخال رمز التحقق المكون من 6 أرقام',
+          'Please enter the 6-digit verification code',
+        ),
+        isError: true,
+      );
       return;
     }
 
@@ -82,18 +80,6 @@ class _PhoneOtpScreenState extends ConsumerState<PhoneOtpScreen> {
 
     if (error != null) {
       context.showSnack(error, isError: true);
-    } else {
-      context.showSnack('تم التحقق بنجاح! مرحباً بك في ست الكل');
-      final profile = ref.read(currentProfileProvider);
-      if (profile == null) {
-        context.go(RouteNames.roleSelect);
-      } else if (profile.isAdmin) {
-        context.go(RouteNames.adminDashboard);
-      } else if (profile.isVendor) {
-        context.go(RouteNames.vendorDashboard);
-      } else {
-        context.go(RouteNames.customerHome);
-      }
     }
   }
 
@@ -112,7 +98,10 @@ class _PhoneOtpScreenState extends ConsumerState<PhoneOtpScreen> {
     if (error != null) {
       context.showSnack(error, isError: true);
     } else {
-      context.showSnack('تم إعادة إرسال رمز التحقق عبر SMS');
+      context.showSnack(context.tr(
+        'تم إعادة إرسال رمز التحقق عبر SMS',
+        'Verification code resent via SMS',
+      ));
       _otpController.clear();
       _startCountdown();
     }
@@ -123,13 +112,13 @@ class _PhoneOtpScreenState extends ConsumerState<PhoneOtpScreen> {
     final mediaQuery = MediaQuery.of(context);
 
     return Scaffold(
-      backgroundColor: AppColors.background,
+      backgroundColor: context.scaffoldBg,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         elevation: 0,
         leading: IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new_rounded,
-              color: AppColors.textPrimary),
+          icon: Icon(Icons.arrow_back_ios_new_rounded,
+              color: context.textPrimary),
           onPressed: () => context.pop(),
         ),
       ),
@@ -154,7 +143,7 @@ class _PhoneOtpScreenState extends ConsumerState<PhoneOtpScreen> {
                       width: 72,
                       height: 72,
                       decoration: BoxDecoration(
-                        color: AppColors.primary.withValues(alpha: 0.1),
+                        color: AppColors.primary.withValues(alpha: 0.12),
                         shape: BoxShape.circle,
                       ),
                       child: const Icon(
@@ -169,21 +158,24 @@ class _PhoneOtpScreenState extends ConsumerState<PhoneOtpScreen> {
 
                   // Title
                   Text(
-                    'رمز التحقق',
+                    context.tr('رمز التحقق', 'Verification Code'),
                     style: AppTypography.headlineMedium.copyWith(
                       fontWeight: FontWeight.w800,
-                      color: AppColors.textPrimary,
+                      color: context.textPrimary,
                     ),
                     textAlign: TextAlign.center,
                   ),
 
                   const SizedBox(height: 8),
 
-                  // Subtitle with Phone Number
+                  // Subtitle
                   Text(
-                    'تم إرسال رمز التأكيد المكون من 6 أرقام إلى',
+                    context.tr(
+                      'تم إرسال رمز التأكيد المكون من 6 أرقام إلى',
+                      'We sent a 6-digit verification code to',
+                    ),
                     style: AppTypography.bodyMedium.copyWith(
-                      color: AppColors.textSecondary,
+                      color: context.textSecondary,
                     ),
                     textAlign: TextAlign.center,
                   ),
@@ -204,42 +196,14 @@ class _PhoneOtpScreenState extends ConsumerState<PhoneOtpScreen> {
                       GestureDetector(
                         onTap: () => context.pop(),
                         child: Text(
-                          'تعديل',
+                          context.tr('تعديل', 'Edit'),
                           style: AppTypography.labelMedium.copyWith(
-                            color: AppColors.textSecondary,
+                            color: context.textSecondary,
                             decoration: TextDecoration.underline,
                           ),
                         ),
                       ),
                     ],
-                  ),
-                  const SizedBox(height: 12),
-                  Center(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 14, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: Colors.green.shade50,
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(color: Colors.green.shade200),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.verified_outlined,
-                              size: 16, color: Colors.green.shade700),
-                          const SizedBox(width: 6),
-                          Text(
-                            'كود التأكيد الجاهز: 123456',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.green.shade900,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
                   ),
 
                   const SizedBox(height: 36),
@@ -247,101 +211,90 @@ class _PhoneOtpScreenState extends ConsumerState<PhoneOtpScreen> {
                   // 6-digit OTP Display & Hidden TextField
                   GestureDetector(
                     onTap: () => _focusNode.requestFocus(),
-                    child: AbsorbPointer(
-                      absorbing: false,
-                      child: Stack(
-                        alignment: Alignment.center,
-                        children: [
-                          // Visual 6 digit boxes
-                          ValueListenableBuilder<TextEditingValue>(
-                            valueListenable: _otpController,
-                            builder: (context, value, _) {
-                              final text = value.text;
-                              return Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceEvenly,
-                                children: List.generate(6, (index) {
-                                  final isFilled = index < text.length;
-                                  final isCurrent = index == text.length;
-                                  final char = isFilled ? text[index] : '';
+                    child: Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        ValueListenableBuilder<TextEditingValue>(
+                          valueListenable: _otpController,
+                          builder: (context, value, _) {
+                            final text = value.text;
+                            return Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                              children: List.generate(6, (index) {
+                                final isFilled = index < text.length;
+                                final isCurrent = index == text.length;
+                                final char = isFilled ? text[index] : '';
 
-                                  return Container(
-                                    width: 46,
-                                    height: 56,
-                                    decoration: BoxDecoration(
-                                      color: Colors.white,
-                                      borderRadius: BorderRadius.circular(12),
-                                      border: Border.all(
-                                        color: isCurrent
-                                            ? AppColors.primary
-                                            : (isFilled
-                                                ? AppColors.primaryDark
-                                                : AppColors.inputBorder),
-                                        width:
-                                            isCurrent || isFilled ? 2.0 : 1.2,
-                                      ),
-                                      boxShadow: [
-                                        if (isCurrent)
-                                          BoxShadow(
-                                            color: AppColors.primary
-                                                .withValues(alpha: 0.15),
-                                            blurRadius: 8,
-                                            offset: const Offset(0, 3),
-                                          ),
-                                      ],
+                                return Container(
+                                  width: 46,
+                                  height: 56,
+                                  decoration: BoxDecoration(
+                                    color: context.cardBg,
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: isCurrent
+                                          ? AppColors.primary
+                                          : (isFilled
+                                              ? AppColors.primaryDark
+                                              : context.borderCol),
+                                      width: isCurrent || isFilled ? 2.0 : 1.2,
                                     ),
-                                    alignment: Alignment.center,
-                                    child: Text(
-                                      char,
-                                      style:
-                                          AppTypography.headlineSmall.copyWith(
-                                        fontWeight: FontWeight.bold,
-                                        color: AppColors.textPrimary,
-                                      ),
+                                    boxShadow: [
+                                      if (isCurrent)
+                                        BoxShadow(
+                                          color: AppColors.primary
+                                              .withValues(alpha: 0.15),
+                                          blurRadius: 8,
+                                          offset: const Offset(0, 3),
+                                        ),
+                                    ],
+                                  ),
+                                  alignment: Alignment.center,
+                                  child: Text(
+                                    char,
+                                    style: AppTypography.headlineSmall.copyWith(
+                                      fontWeight: FontWeight.bold,
+                                      color: context.textPrimary,
                                     ),
-                                  );
-                                }),
-                              );
+                                  ),
+                                );
+                              }),
+                            );
+                          },
+                        ),
+                        Opacity(
+                          opacity: 0.0,
+                          child: TextFormField(
+                            controller: _otpController,
+                            focusNode: _focusNode,
+                            autofocus: true,
+                            keyboardType: TextInputType.number,
+                            maxLength: 6,
+                            inputFormatters: [
+                              FilteringTextInputFormatter.digitsOnly,
+                              LengthLimitingTextInputFormatter(6),
+                            ],
+                            onChanged: (val) {
+                              if (val.length == 6) {
+                                _verifyOtp();
+                              }
                             },
                           ),
-
-                          // Invisible actual TextFormField to capture keyboard input
-                          Opacity(
-                            opacity: 0.0,
-                            child: TextFormField(
-                              controller: _otpController,
-                              focusNode: _focusNode,
-                              autofocus: true,
-                              keyboardType: TextInputType.number,
-                              maxLength: 6,
-                              inputFormatters: [
-                                FilteringTextInputFormatter.digitsOnly,
-                                LengthLimitingTextInputFormatter(6),
-                              ],
-                              onChanged: (val) {
-                                if (val.length == 6) {
-                                  _verifyOtp();
-                                }
-                              },
-                            ),
-                          ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
                   ),
 
                   const SizedBox(height: 32),
 
-                  // Verify Button
                   AppButton(
-                    label: 'تأكيد ودخول',
+                    label: context.tr('تأكيد ودخول', 'Verify & Continue'),
                     isLoading: _isLoading,
                     onPressed: _verifyOtp,
                   ),
 
                   const SizedBox(height: 28),
 
-                  // Resend Code Section
                   Center(
                     child: _canResend
                         ? TextButton.icon(
@@ -355,7 +308,10 @@ class _PhoneOtpScreenState extends ConsumerState<PhoneOtpScreen> {
                                   )
                                 : const Icon(Icons.refresh_rounded, size: 20),
                             label: Text(
-                              'إعادة إرسال رمز التحقق',
+                              context.tr(
+                                'إعادة إرسال رمز التحقق',
+                                'Resend Verification Code',
+                              ),
                               style: AppTypography.labelLarge.copyWith(
                                 color: AppColors.primary,
                                 fontWeight: FontWeight.bold,
@@ -365,13 +321,16 @@ class _PhoneOtpScreenState extends ConsumerState<PhoneOtpScreen> {
                         : Row(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              const Icon(Icons.timer_outlined,
-                                  size: 18, color: AppColors.textSecondary),
+                              Icon(Icons.timer_outlined,
+                                  size: 18, color: context.textSecondary),
                               const SizedBox(width: 6),
                               Text(
-                                'إعادة إرسال الرمز بعد $_secondsRemaining ثانية',
+                                context.tr(
+                                  'إعادة إرسال الرمز بعد $_secondsRemaining ثانية',
+                                  'Resend code in $_secondsRemaining seconds',
+                                ),
                                 style: AppTypography.bodySmall.copyWith(
-                                  color: AppColors.textSecondary,
+                                  color: context.textSecondary,
                                 ),
                               ),
                             ],

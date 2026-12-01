@@ -1,0 +1,673 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+
+const PROJECT_ID = "set-elkol";
+const AUTH_URL = "http://127.0.0.1:19099";
+const DB_URL = "http://127.0.0.1:19000";
+const FN_URL = `http://127.0.0.1:15001/${PROJECT_ID}/us-central1`;
+
+async function createUser(email, password = "Password123!") {
+  const res = await fetch(
+    `${AUTH_URL}/identitytoolkit.googleapis.com/v1/accounts:signUp?key=fake-api-key`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password, returnSecureToken: true }),
+    }
+  );
+  const json = await res.json();
+  assert.ok(json.localId && json.idToken, `Failed auth signup: ${JSON.stringify(json)}`);
+  return { uid: json.localId, token: json.idToken };
+}
+
+async function dbRequest(path, method, { token, admin = false, body } = {}) {
+  const url = new URL(`${DB_URL}/${path}.json`);
+  url.searchParams.set("ns", `${PROJECT_ID}-default-rtdb`);
+  const headers = { "Content-Type": "application/json" };
+  if (admin) {
+    url.searchParams.set("access_token", "owner");
+  } else if (token) {
+    url.searchParams.set("auth", token);
+  }
+  const res = await fetch(url.toString(), {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = text;
+  }
+  return { status: res.status, data };
+}
+
+async function callFunction(name, token, data) {
+  const res = await fetch(`${FN_URL}/${name}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify({ data }),
+  });
+  const json = await res.json();
+  return { status: res.status, json };
+}
+
+test("Firebase Emulator Security & Cloud Functions Suite", async (t) => {
+  // Wipe emulator DB before test run
+  await dbRequest("", "DELETE", { admin: true });
+
+  const customerA = await createUser("customera@example.com");
+  const customerB = await createUser("customerb@example.com");
+  const vendor1 = await createUser("vendor1@example.com");
+  const vendor2 = await createUser("vendor2@example.com");
+  const adminUser = await createUser("realadmin@example.com");
+
+  // Seed admin via Admin SDK equivalent ("owner" token in RTDB emulator)
+  await dbRequest(`admins/${adminUser.uid}`, "PUT", { admin: true, body: true });
+  await dbRequest(`profiles/${customerA.uid}`, "PUT", {
+    admin: true,
+    body: { id: customerA.uid, full_name: "عميل أ", role: "customer" },
+  });
+  await dbRequest(`profiles/${vendor1.uid}`, "PUT", {
+    admin: true,
+    body: { id: vendor1.uid, full_name: "مطبخ ١", role: "vendor" },
+  });
+  await dbRequest(`vendors/${vendor1.uid}`, "PUT", {
+    admin: true,
+    body: {
+      id: vendor1.uid,
+      owner_id: vendor1.uid,
+      shop_name: "مطبخ أم أحمد",
+      delivery_fee: 20,
+      min_order_amount: 50,
+      is_verified: true,
+      is_active: true,
+    },
+  });
+
+  await t.test("SEC-04: Blocks profile privilege escalation & cross-user PII read", async () => {
+    const privEsc1 = await dbRequest(`profiles/${customerA.uid}/is_admin`, "PUT", {
+      token: customerA.token,
+      body: true,
+    });
+    assert.equal(privEsc1.status, 401);
+
+    const privEsc2 = await dbRequest(`profiles/${customerA.uid}/role`, "PUT", {
+      token: customerA.token,
+      body: "admin",
+    });
+    assert.equal(privEsc2.status, 401);
+
+    const privEsc3 = await dbRequest(`profiles/${customerA.uid}/verified`, "PUT", {
+      token: customerA.token,
+      body: true,
+    });
+    assert.equal(privEsc3.status, 401);
+
+    const writeAdminsNode = await dbRequest(`admins/${customerA.uid}`, "PUT", {
+      token: customerA.token,
+      body: true,
+    });
+    assert.equal(writeAdminsNode.status, 401);
+
+    const readOtherProfile = await dbRequest(`profiles/${customerA.uid}`, "GET", {
+      token: customerB.token,
+    });
+    assert.equal(readOtherProfile.status, 401);
+
+    const ownUpdate = await dbRequest(`profiles/${customerA.uid}`, "PATCH", {
+      token: customerA.token,
+      body: { full_name: "عميل أ محدث" },
+    });
+    assert.equal(ownUpdate.status, 200);
+  });
+
+  await t.test("SEC-07: Product ownership, price validation & soft-delete locking", async () => {
+    // Vendor1 creates their own valid meal
+    const createOk = await dbRequest("products/prod1", "PUT", {
+      token: vendor1.token,
+      body: {
+        id: "prod1",
+        vendor_id: vendor1.uid,
+        name: "طاجن بامية باللحمة",
+        price: 180,
+        is_available: true,
+        is_deleted: false,
+      },
+    });
+    assert.equal(createOk.status, 200);
+
+    // Vendor2 cannot spoof vendor_id = vendor1.uid
+    const spoofCreate = await dbRequest("products/prod_spoof", "PUT", {
+      token: vendor2.token,
+      body: {
+        id: "prod_spoof",
+        vendor_id: vendor1.uid,
+        name: "وجبة مزيفة",
+        price: 50,
+        is_available: true,
+        is_deleted: false,
+      },
+    });
+    assert.equal(spoofCreate.status, 401);
+
+    // Vendor1 cannot transfer ownership of prod1 to vendor2
+    const changeOwner = await dbRequest("products/prod1/vendor_id", "PUT", {
+      token: vendor1.token,
+      body: vendor2.uid,
+    });
+    assert.equal(changeOwner.status, 401);
+
+    // Vendor1 cannot set price <= 0
+    const badPrice = await dbRequest("products/prod1/price", "PUT", {
+      token: vendor1.token,
+      body: 0,
+    });
+    assert.equal(badPrice.status, 401);
+
+    // Vendor1 creates another product, soft-deletes it safely, then cannot revive it
+    await dbRequest("products/prod_del", "PUT", {
+      token: vendor1.token,
+      body: {
+        id: "prod_del",
+        vendor_id: vendor1.uid,
+        name: "محشي مشكل",
+        price: 120,
+        is_available: true,
+        is_deleted: false,
+      },
+    });
+    const softDel = await dbRequest("products/prod_del", "PATCH", {
+      token: vendor1.token,
+      body: { is_deleted: true, is_available: false },
+    });
+    assert.equal(softDel.status, 200);
+
+    const reviveDeleted = await dbRequest("products/prod_del", "PATCH", {
+      token: vendor1.token,
+      body: { is_deleted: false, is_available: true },
+    });
+    assert.equal(reviveDeleted.status, 401);
+  });
+
+  await t.test("SEC-05 & SEC-06: Cloud Function createOrder computes server prices & RTDB enforces immutability", async () => {
+    // Seed a promo code by admin
+    await dbRequest("promo_codes/promo1", "PUT", {
+      admin: true,
+      body: {
+        id: "promo1",
+        code: "WELCOME10",
+        discount_type: "percentage",
+        discount_value: 10,
+        min_order_amount: 100,
+        max_discount: 40,
+        is_active: true,
+        max_uses_per_user: 2,
+      },
+    });
+
+    // Customer A places order via Cloud Function (note: client attempts to only pass product_id & qty)
+    const fnRes = await callFunction("createOrder", customerA.token, {
+      items: [{ product_id: "prod1", quantity: 2 }],
+      promo_code: "WELCOME10",
+      delivery_type: "delivery",
+      payment_method: "instapay",
+      payment_reference: "IP-998877",
+    });
+    assert.equal(fnRes.status, 200, `Unexpected createOrder status: ${JSON.stringify(fnRes.json)}`);
+    const order = fnRes.json.result;
+    assert.equal(order.subtotal, 360);
+    assert.equal(order.discount_amount, 36);
+    assert.equal(order.delivery_fee, 20);
+    assert.equal(order.total_amount, 344);
+    assert.equal(order.payment_status, "awaiting_verification");
+    assert.equal(order.status, "pending");
+
+    // Deleted product fails server checkout
+    const delOrderRes = await callFunction("createOrder", customerA.token, {
+      items: [{ product_id: "prod_del", quantity: 1 }],
+      delivery_type: "delivery",
+      payment_method: "cash_on_delivery",
+    });
+    assert.notEqual(delOrderRes.status, 200);
+
+    // Customer B cannot read Customer A's order directly
+    const readOtherOrder = await dbRequest(`orders/${order.id}`, "GET", {
+      token: customerB.token,
+    });
+    assert.equal(readOtherOrder.status, 401);
+
+    // Customer A cannot list ALL orders un-scoped
+    const readAllOrders = await dbRequest("orders", "GET", {
+      token: customerA.token,
+    });
+    assert.equal(readAllOrders.status, 401);
+
+    // Customer A cannot self-verify payment
+    const tamperPayment = await dbRequest(`orders/${order.id}/payment_status`, "PUT", {
+      token: customerA.token,
+      body: "verified",
+    });
+    assert.equal(tamperPayment.status, 401);
+
+    // Customer A cannot mutate historical item price
+    const tamperPrice = await dbRequest(`orders/${order.id}/items/0/unit_price`, "PUT", {
+      token: customerA.token,
+      body: 1,
+    });
+    assert.equal(tamperPrice.status, 401);
+
+    // Vendor1 cannot skip pending -> completed
+    const skipStep = await dbRequest(`orders/${order.id}/status`, "PUT", {
+      token: vendor1.token,
+      body: "completed",
+    });
+    assert.equal(skipStep.status, 401);
+
+    // Vendor1 cannot verify their own payment before admin verification
+    const vendorSelfPay = await dbRequest(`orders/${order.id}/payment_status`, "PUT", {
+      token: vendor1.token,
+      body: "verified",
+    });
+    assert.equal(vendorSelfPay.status, 401);
+
+    // Admin verifies payment via callable
+    const verifyRes = await callFunction("adminVerifyPayment", adminUser.token, {
+      order_id: order.id,
+      approved: true,
+    });
+    assert.equal(verifyRes.status, 200);
+    assert.equal(verifyRes.json.result.payment_status, "verified");
+
+    // Non-admin CANNOT invoke adminVerifyPayment
+    const customerVerifyAttempt = await callFunction("adminVerifyPayment", customerA.token, {
+      order_id: order.id,
+      approved: false,
+    });
+    assert.notEqual(customerVerifyAttempt.status, 200);
+
+    // Vendor1 cannot alter verified payment_status to refunded directly in RTDB
+    const vendorMutatePay = await dbRequest(`orders/${order.id}/payment_status`, "PUT", {
+      token: vendor1.token,
+      body: "refunded",
+    });
+    assert.equal(vendorMutatePay.status, 401);
+
+    // Vendor2 cannot hijack vendor1's order status via Cloud Function
+    const wrongVendorStatus = await callFunction("updateOrderStatus", vendor2.token, {
+      order_id: order.id,
+      status: "accepted",
+    });
+    assert.notEqual(wrongVendorStatus.status, 200);
+
+    // Non-admin cannot set product is_featured or write categories/app_settings
+    const vendorFeatured = await dbRequest("products/prod1/is_featured", "PUT", {
+      token: vendor1.token,
+      body: true,
+    });
+    assert.equal(vendorFeatured.status, 401);
+
+    const customerSettings = await dbRequest("app_settings/default_delivery_fee", "PUT", {
+      token: customerA.token,
+      body: 0,
+    });
+    assert.equal(customerSettings.status, 401);
+
+    // Private vendor data readable only by owner/admin
+    await dbRequest(`vendors_private/${vendor1.uid}`, "PUT", {
+      token: vendor1.token,
+      body: { national_id_last4: "4421" },
+    });
+    const readVendorPrivateByOther = await dbRequest(`vendors_private/${vendor1.uid}`, "GET", {
+      token: vendor2.token,
+    });
+    assert.equal(readVendorPrivateByOther.status, 401);
+
+    // Vendor advances order cleanly via updateOrderStatus callable
+    const s1 = await callFunction("updateOrderStatus", vendor1.token, {
+      order_id: order.id,
+      status: "accepted",
+    });
+    assert.equal(s1.status, 200);
+  });
+
+  await t.test("SEC-06B: Paymob HMAC webhook rejects forged/tampered callbacks, handles duplicates & refunds", async () => {
+    const onlineRes = await callFunction("createOrder", customerA.token, {
+      items: [{ product_id: "prod1", quantity: 1 }],
+      delivery_type: "delivery",
+      payment_method: "online_card",
+    });
+    assert.equal(onlineRes.status, 200);
+    const onlineOrder = onlineRes.json.result;
+    const secret = process.env.PAYMOB_HMAC_SECRET || "sandbox_test_hmac_secret";
+
+    function signPaymobObj(obj) {
+      const sourceData = obj.source_data ?? {};
+      const orderObj = obj.order ?? {};
+      const concatString = [
+        obj.amount_cents,
+        obj.created_at,
+        obj.currency,
+        obj.error_occured,
+        obj.has_parent_transaction,
+        obj.id,
+        obj.integration_id,
+        obj.is_3d_secure,
+        obj.is_auth,
+        obj.is_capture,
+        obj.is_refunded,
+        obj.is_standalone_payment,
+        obj.is_voided,
+        orderObj.id,
+        obj.owner,
+        obj.pending,
+        sourceData.pan,
+        sourceData.sub_type,
+        sourceData.type,
+        obj.success,
+      ]
+        .map((v) => String(v ?? ""))
+        .join("");
+      return crypto.createHmac("sha512", secret).update(concatString).digest("hex");
+    }
+
+    // 1. Forged/unsigned request rejected
+    const forged = await fetch(`${FN_URL}/verifyPaymobWebhook`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ obj: { success: true, order: { merchant_order_id: onlineOrder.id } } }),
+    });
+    assert.ok(forged.status === 401 || forged.status === 503);
+
+    // 2. Signed callback with tampered amount_cents (100 piasters instead of total_amount*100) rejected
+    const tamperedObj = {
+      id: 777001,
+      amount_cents: 100,
+      currency: "EGP",
+      created_at: "2026-11-30T19:00:00",
+      error_occured: false,
+      has_parent_transaction: false,
+      integration_id: 1,
+      is_3d_secure: true,
+      is_auth: false,
+      is_capture: true,
+      is_refunded: false,
+      is_standalone_payment: true,
+      is_voided: false,
+      order: { id: 9001, merchant_order_id: onlineOrder.id },
+      owner: 1,
+      pending: false,
+      source_data: { pan: "1234", sub_type: "MasterCard", type: "card" },
+      success: true,
+    };
+    const tamperedHmac = signPaymobObj(tamperedObj);
+    const tamperedRes = await fetch(`${FN_URL}/verifyPaymobWebhook?hmac=${tamperedHmac}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ obj: tamperedObj }),
+    });
+    if (tamperedRes.status !== 503) {
+      assert.equal(tamperedRes.status, 400);
+
+      // 3. Valid Paymob sandbox callback verifies payment & writes transaction audit
+      const validObj = {
+        ...tamperedObj,
+        id: 777002,
+        amount_cents: Math.round(onlineOrder.total_amount * 100),
+      };
+      const validHmac = signPaymobObj(validObj);
+      const validRes = await fetch(`${FN_URL}/verifyPaymobWebhook?hmac=${validHmac}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ obj: validObj }),
+      });
+      assert.equal(validRes.status, 200);
+      const validJson = await validRes.json();
+      assert.equal(validJson.verified, true);
+      assert.equal(validJson.status, "verified");
+      assert.equal(validJson.duplicate, false);
+
+      // 4. Duplicate callback idempotency check
+      const dupRes = await fetch(`${FN_URL}/verifyPaymobWebhook?hmac=${validHmac}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ obj: validObj }),
+      });
+      assert.equal(dupRes.status, 200);
+      const dupJson = await dupRes.json();
+      assert.equal(dupJson.duplicate, true);
+
+      // 5. Refund webhook updates order & transaction to refunded
+      const refundObj = {
+        ...validObj,
+        id: 777003,
+        is_refunded: true,
+        success: false,
+      };
+      const refundHmac = signPaymobObj(refundObj);
+      const refundRes = await fetch(`${FN_URL}/verifyPaymobWebhook?hmac=${refundHmac}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ obj: refundObj }),
+      });
+      assert.equal(refundRes.status, 200);
+      const refundJson = await refundRes.json();
+      assert.equal(refundJson.status, "refunded");
+
+      const updatedOrder = await dbRequest(`orders/${onlineOrder.id}`, "GET", { admin: true });
+      assert.equal(updatedOrder.data.payment_status, "refunded");
+    }
+  });
+
+  await t.test("ADMIN-AUTH: Official admin email requires trusted server claim/node; customer & vendor denied", async () => {
+    const officialAdmin = await createUser("setelkol.support@gmail.com");
+
+    // 1. Before server claim /admins/$uid is granted, verifyAdminSession MUST deny Admin access
+    const beforeGrant = await callFunction("verifyAdminSession", officialAdmin.token, {});
+    assert.equal(beforeGrant.status, 200);
+    assert.equal(beforeGrant.json.result.isAdmin, false);
+
+    // Non-admin client cannot self-promote in /profiles or /admins
+    const clientPromote = await dbRequest(`profiles/${officialAdmin.uid}`, "PATCH", {
+      token: officialAdmin.token,
+      body: { full_name: "Support Admin", role: "admin", is_admin: true },
+    });
+    assert.equal(clientPromote.status, 401);
+
+    // 2. Grant trusted /admins/$uid allowlist (equivalent to Admin SDK seedAdmin.js)
+    await dbRequest(`admins/${officialAdmin.uid}`, "PUT", { admin: true, body: true });
+    await dbRequest(`profiles/${officialAdmin.uid}`, "PUT", {
+      admin: true,
+      body: {
+        id: officialAdmin.uid,
+        full_name: "إدارة ست الكل",
+        email: "setelkol.support@gmail.com",
+        role: "admin",
+        is_admin: true,
+      },
+    });
+
+    const afterGrant = await callFunction("verifyAdminSession", officialAdmin.token, {});
+    assert.equal(afterGrant.status, 200);
+    assert.equal(afterGrant.json.result.isAdmin, true);
+    assert.equal(afterGrant.json.result.role, "admin");
+
+    // 3 & 4. Customer & Vendor CANNOT access Admin verification or Admin APIs
+    const custCheck = await callFunction("verifyAdminSession", customerA.token, {});
+    assert.equal(custCheck.json.result.isAdmin, false);
+
+    const vendorCheck = await callFunction("verifyAdminSession", vendor1.token, {});
+    assert.equal(vendorCheck.json.result.isAdmin, false);
+
+    const custAdminApi = await callFunction("adminManageVendor", customerA.token, {
+      vendor_id: vendor1.uid,
+      action: "approve",
+    });
+    assert.notEqual(custAdminApi.status, 200);
+
+    const vendorAdminApi = await callFunction("adminManageVendor", vendor1.token, {
+      vendor_id: vendor1.uid,
+      action: "approve",
+    });
+    assert.notEqual(vendorAdminApi.status, 200);
+  });
+
+  await t.test("SUPPORT-E2E: Persistent Customer & Vendor tickets, Admin Inbox, replies, notifications & isolation", async () => {
+    // 5. Customer creates persistent ticket via Cloud Function
+    const cCreate = await callFunction("createSupportTicket", customerA.token, {
+      subject: "مشكلة في توصيل الطلب",
+      message: "الطلب لم يصل في الموعد المحدد",
+      category: "order_issue",
+      priority: "high",
+    });
+    assert.equal(cCreate.status, 200, `Customer ticket failed: ${JSON.stringify(cCreate.json)}`);
+    const cTicket = cCreate.json.result.ticket;
+    assert.ok(cTicket.id && cTicket.ticket_number.startsWith("TKT-"));
+    assert.equal(cTicket.user_role, "customer");
+    assert.equal(cTicket.user_id, customerA.uid);
+
+    // 6. Vendor creates persistent ticket via Cloud Function
+    const vCreate = await callFunction("createSupportTicket", vendor1.token, {
+      subject: "تحديث مواعيد استلام الطلبات",
+      message: "نرجو مراجعة إعدادات ساعات العمل لمطبخنا",
+      category: "vendor_support",
+    });
+    assert.equal(vCreate.status, 200, `Vendor ticket failed: ${JSON.stringify(vCreate.json)}`);
+    const vTicket = vCreate.json.result.ticket;
+    assert.equal(vTicket.user_role, "vendor");
+
+    // 7. Admin Inbox reads ALL tickets and sees both Customer & Vendor tickets
+    const adminInboxRes = await dbRequest("support_tickets", "GET", {
+      token: adminUser.token,
+    });
+    assert.equal(adminInboxRes.status, 200);
+    assert.ok(adminInboxRes.data[cTicket.id], "Customer ticket missing in Admin Inbox");
+    assert.ok(adminInboxRes.data[vTicket.id], "Vendor ticket missing in Admin Inbox");
+
+    // Customer A can query their own tickets, Customer B cannot read Customer A's ticket or messages
+    const readOwnRes = await dbRequest(`support_tickets/${cTicket.id}`, "GET", {
+      token: customerA.token,
+    });
+    assert.equal(readOwnRes.status, 200);
+
+    const readOtherTicket = await dbRequest(`support_tickets/${cTicket.id}`, "GET", {
+      token: customerB.token,
+    });
+    assert.equal(readOtherTicket.status, 401);
+
+    const readOtherMsgs = await dbRequest(`support_messages/${cTicket.id}`, "GET", {
+      token: customerB.token,
+    });
+    assert.equal(readOtherMsgs.status, 401);
+
+    const listAllDenied = await dbRequest("support_tickets", "GET", {
+      token: customerA.token,
+    });
+    assert.equal(listAllDenied.status, 401);
+
+    // 11. Unauthorized users CANNOT impersonate Admin or change ticket status
+    const spoofAdminMsg = await dbRequest(`support_messages/${cTicket.id}/spoof1`, "PUT", {
+      token: customerA.token,
+      body: {
+        id: "spoof1",
+        ticket_id: cTicket.id,
+        sender_id: customerA.uid,
+        sender_role: "admin",
+        message: "رد مزيف كإدارة",
+        is_from_admin: true,
+        created_at: new Date().toISOString(),
+      },
+    });
+    assert.equal(spoofAdminMsg.status, 401);
+
+    const spoofStatus = await dbRequest(`support_tickets/${cTicket.id}/status`, "PUT", {
+      token: customerA.token,
+      body: "resolved",
+    });
+    assert.equal(spoofStatus.status, 401);
+
+    const custStatusCallable = await callFunction("updateSupportTicketStatus", customerA.token, {
+      ticket_id: cTicket.id,
+      status: "resolved",
+    });
+    assert.notEqual(custStatusCallable.status, 200);
+
+    // Other user cannot reply via callable
+    const bReplyAttempt = await callFunction("replySupportTicket", customerB.token, {
+      ticket_id: cTicket.id,
+      message: "تدخل غير مصرح",
+    });
+    assert.notEqual(bReplyAttempt.status, 200);
+
+    // 8. Admin replies to Customer ticket -> visible to Customer + notification delivered
+    const adminReplyCust = await callFunction("replySupportTicket", adminUser.token, {
+      ticket_id: cTicket.id,
+      message: "أهلاً بك، تم التواصل مع المندوب وجاري التسليم خلال ١٠ دقائق.",
+    });
+    assert.equal(adminReplyCust.status, 200);
+    assert.equal(adminReplyCust.json.result.status, "in_progress");
+
+    const cMsgs = await dbRequest(`support_messages/${cTicket.id}`, "GET", {
+      token: customerA.token,
+    });
+    assert.equal(cMsgs.status, 200);
+    const cMsgList = Object.values(cMsgs.data);
+    assert.equal(cMsgList.length, 2);
+    assert.equal(cMsgList.some((m) => m.is_from_admin === true), true);
+
+    const cNotifs = await dbRequest(`notifications/${customerA.uid}`, "GET", {
+      token: customerA.token,
+    });
+    assert.equal(cNotifs.status, 200);
+    assert.ok(
+      Object.values(cNotifs.data).some(
+        (n) => n.type === "support" && n.ticket_id === cTicket.id
+      ),
+      "Customer notification not delivered on Admin reply"
+    );
+
+    // 9. Admin replies to Vendor ticket -> visible to Vendor + notification delivered
+    const adminReplyVendor = await callFunction("replySupportTicket", adminUser.token, {
+      ticket_id: vTicket.id,
+      message: "تم تحديث ساعات العمل واعتماد طلبك.",
+      status: "resolved",
+    });
+    assert.equal(adminReplyVendor.status, 200);
+    assert.equal(adminReplyVendor.json.result.status, "resolved");
+
+    const vMsgs = await dbRequest(`support_messages/${vTicket.id}`, "GET", {
+      token: vendor1.token,
+    });
+    assert.equal(vMsgs.status, 200);
+    assert.equal(Object.values(vMsgs.data).some((m) => m.is_from_admin === true), true);
+
+    // 12. Customer sends follow-up reply -> complete history preserved across sessions
+    const cFollowUp = await callFunction("replySupportTicket", customerA.token, {
+      ticket_id: cTicket.id,
+      message: "شكراً جزيلاً على سرعة الاستجابة!",
+    });
+    assert.equal(cFollowUp.status, 200);
+
+    const resolveCust = await callFunction("updateSupportTicketStatus", adminUser.token, {
+      ticket_id: cTicket.id,
+      status: "resolved",
+    });
+    assert.equal(resolveCust.status, 200);
+
+    // Re-fetch persisted ticket and messages (simulating fresh app session)
+    const persistedTicket = await dbRequest(`support_tickets/${cTicket.id}`, "GET", {
+      token: customerA.token,
+    });
+    assert.equal(persistedTicket.data.status, "resolved");
+    const persistedMsgs = await dbRequest(`support_messages/${cTicket.id}`, "GET", {
+      token: customerA.token,
+    });
+    assert.equal(Object.values(persistedMsgs.data).length, 3);
+  });
+});

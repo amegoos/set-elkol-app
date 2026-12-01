@@ -1,13 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+
 import '../../../../core/constants/route_names.dart';
 import '../../../../core/domain/entities/user_profile.dart';
-import '../../../../core/theme/app_colors.dart';
-import '../../../../core/theme/app_typography.dart';
-import '../../../../core/theme/app_radius.dart';
-import '../../../../core/widgets/app_button.dart';
 import '../../../../core/extensions/build_context_ext.dart';
+import '../../../../core/theme/app_colors.dart';
+import '../../../../core/theme/app_radius.dart';
+import '../../../../core/theme/app_typography.dart';
+import '../../../../core/widgets/app_button.dart';
 import '../providers/auth_provider.dart';
 
 class RoleSelectScreen extends ConsumerStatefulWidget {
@@ -24,8 +25,10 @@ class _RoleSelectScreenState extends ConsumerState<RoleSelectScreen> {
   Future<void> _confirm() async {
     if (_selected == null) return;
     setState(() => _isLoading = true);
+
     try {
-      final error = await ref.read(authProvider.notifier).setRole(_selected!);
+      final error =
+          await ref.read(authProvider.notifier).setRole(_selected!);
       if (!mounted) return;
       if (error != null) {
         context.showSnack(error, isError: true);
@@ -38,7 +41,10 @@ class _RoleSelectScreenState extends ConsumerState<RoleSelectScreen> {
       }
     } catch (e) {
       if (mounted) {
-        context.showSnack('حدث خطأ أثناء حفظ الدور المحدد', isError: true);
+        context.showSnack(
+          context.tr('حدث خطأ أثناء حفظ الدور المحدد', 'Failed to save role'),
+          isError: true,
+        );
       }
     } finally {
       if (mounted) {
@@ -50,48 +56,67 @@ class _RoleSelectScreenState extends ConsumerState<RoleSelectScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppColors.background,
+      backgroundColor: context.scaffoldBg,
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const SizedBox(height: 32),
-              Text(
-                'مرحباً بك في ست الكل! 🎉',
-                style: AppTypography.headlineMedium,
+        child: LayoutBuilder(
+          builder: (context, constraints) => SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight: (constraints.maxHeight - 48).clamp(0.0, double.infinity),
               ),
-              const SizedBox(height: 8),
-              Text(
-                'اختر دورك للبدء',
-                style: AppTypography.bodyLarge
-                    .copyWith(color: AppColors.textSecondary),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const SizedBox(height: 16),
+                      Text(
+                        context.tr('مرحباً بك في ست الكل!', 'Welcome to Set El Kol!'),
+                        style: AppTypography.headlineMedium
+                            .copyWith(color: context.textPrimary),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        context.tr('اختر دورك للبدء', 'Choose how you want to start'),
+                        style: AppTypography.bodyLarge
+                            .copyWith(color: context.textSecondary),
+                      ),
+                      const SizedBox(height: 28),
+                      _RoleCard(
+                        title: context.tr('أنا عميل', 'I am a Customer'),
+                        subtitle: context.tr(
+                          'أريد الطلب وتذوق أكل بيتي أصيل',
+                          'I want to discover and order authentic homemade food',
+                        ),
+                        icon: Icons.shopping_basket_outlined,
+                        isSelected: _selected == UserRole.customer,
+                        onTap: () => setState(() => _selected = UserRole.customer),
+                      ),
+                      const SizedBox(height: 16),
+                      _RoleCard(
+                        title: context.tr('أنا طاهية / بائعة', 'I am a Home Chef'),
+                        subtitle: context.tr(
+                          'أريد البيع ومشاركة وصفاتي البيتية',
+                          'I want to sell and share my homemade dishes',
+                        ),
+                        icon: Icons.storefront_outlined,
+                        isSelected: _selected == UserRole.vendor,
+                        onTap: () => setState(() => _selected = UserRole.vendor),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 24),
+                  AppButton(
+                    label: context.tr('تأكيد الاختيار', 'Confirm Role'),
+                    onPressed: _selected != null ? _confirm : null,
+                    isLoading: _isLoading,
+                  ),
+                ],
               ),
-              const SizedBox(height: 40),
-              _RoleCard(
-                title: 'أنا عميل',
-                subtitle: 'أريد الطلب وتذوق أكل بيتي أصيل',
-                icon: Icons.shopping_basket_outlined,
-                isSelected: _selected == UserRole.customer,
-                onTap: () => setState(() => _selected = UserRole.customer),
-              ),
-              const SizedBox(height: 16),
-              _RoleCard(
-                title: 'أنا بائع',
-                subtitle: 'أريد البيع ومشاركة وصفاتي البيتية',
-                icon: Icons.storefront_outlined,
-                isSelected: _selected == UserRole.vendor,
-                onTap: () => setState(() => _selected = UserRole.vendor),
-              ),
-              const Spacer(),
-              AppButton(
-                label: 'تأكيد الاختيار',
-                onPressed: _selected != null ? _confirm : null,
-                isLoading: _isLoading,
-              ),
-              const SizedBox(height: 16),
-            ],
+            ),
           ),
         ),
       ),
@@ -123,11 +148,11 @@ class _RoleCard extends StatelessWidget {
         padding: const EdgeInsets.all(20),
         decoration: BoxDecoration(
           color: isSelected
-              ? AppColors.primary.withOpacity(0.08)
-              : AppColors.surface,
+              ? AppColors.primary.withValues(alpha: 0.1)
+              : context.cardBg,
           borderRadius: AppRadius.card,
           border: Border.all(
-            color: isSelected ? AppColors.primary : AppColors.cardBorder,
+            color: isSelected ? AppColors.primary : context.borderCol,
             width: isSelected ? 2 : 1,
           ),
         ),
@@ -138,13 +163,13 @@ class _RoleCard extends StatelessWidget {
               height: 56,
               decoration: BoxDecoration(
                 color: isSelected
-                    ? AppColors.primary.withOpacity(0.15)
-                    : AppColors.background,
+                    ? AppColors.primary.withValues(alpha: 0.16)
+                    : context.surfaceSubtle,
                 borderRadius: AppRadius.medium,
               ),
               child: Icon(
                 icon,
-                color: isSelected ? AppColors.primary : AppColors.textSecondary,
+                color: isSelected ? AppColors.primary : context.textSecondary,
                 size: 28,
               ),
             ),
@@ -156,16 +181,15 @@ class _RoleCard extends StatelessWidget {
                   Text(
                     title,
                     style: AppTypography.titleMedium.copyWith(
-                      color: isSelected
-                          ? AppColors.primary
-                          : AppColors.textPrimary,
+                      color:
+                          isSelected ? AppColors.primary : context.textPrimary,
                     ),
                   ),
                   const SizedBox(height: 4),
                   Text(
                     subtitle,
                     style: AppTypography.bodySmall.copyWith(
-                      color: AppColors.textSecondary,
+                      color: context.textSecondary,
                     ),
                   ),
                 ],

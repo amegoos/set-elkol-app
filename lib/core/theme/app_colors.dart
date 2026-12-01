@@ -76,6 +76,14 @@ abstract final class AppColors {
   static const Color deliveryBadge = Color(0xFF1565C0);
   static const Color pickupBadge = Color(0xFF6A1B9A);
 
+  // ── Dark Mode Surfaces ────────────────────────────────────────────────────
+  static const Color darkBackground = Color(0xFF121212);
+  static const Color darkSurface = Color(0xFF1C1C1E);
+  static const Color darkCard = Color(0xFF262629);
+  static const Color darkBorder = Color(0xFF3A3A3E);
+  static const Color darkTextPrimary = Color(0xFFF5F5F7);
+  static const Color darkTextSecondary = Color(0xFFB0B0B8);
+
   // ── Order Status ──────────────────────────────────────────────────────────
   static const Color pendingStatus = Color(0xFFE8A020);
   static const Color acceptedStatus = Color(0xFF2196F3);

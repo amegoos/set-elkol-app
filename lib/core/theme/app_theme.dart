@@ -37,7 +37,8 @@ abstract final class AppTheme {
         elevation: 0,
         scrolledUnderElevation: 0,
         centerTitle: false,
-        titleTextStyle: AppTypography.headlineMedium,
+        titleTextStyle:
+            AppTypography.headlineMedium.copyWith(color: AppColors.textPrimary),
         iconTheme: const IconThemeData(color: AppColors.primary),
         actionsIconTheme: const IconThemeData(color: AppColors.primary),
       ),
@@ -212,13 +213,15 @@ abstract final class AppTheme {
       fontFamily: 'Cairo',
       colorScheme: colorScheme,
       scaffoldBackgroundColor: darkBackground,
-      appBarTheme: const AppBarTheme(
+      appBarTheme: AppBarTheme(
         backgroundColor: darkSurface,
         foregroundColor: Colors.white,
         elevation: 0,
         scrolledUnderElevation: 0,
         centerTitle: false,
-        iconTheme: IconThemeData(color: AppColors.primaryLight),
+        titleTextStyle:
+            AppTypography.headlineMedium.copyWith(color: Colors.white),
+        iconTheme: const IconThemeData(color: AppColors.primaryLight),
       ),
       cardTheme: CardThemeData(
         color: darkCard,

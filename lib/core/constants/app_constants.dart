@@ -37,6 +37,9 @@ abstract final class AppConstants {
   static const int orderStatusPollIntervalSec = 30;
 
   // ── Geography ─────────────────────────────────────────────────────────────
+  static const String cairoGovernorate = 'القاهرة';
+  static List<String> get governorates => egyptGovernorates;
+
   /// All 27 Egyptian governorates in Arabic.
   static const List<String> egyptGovernorates = [
     'القاهرة',

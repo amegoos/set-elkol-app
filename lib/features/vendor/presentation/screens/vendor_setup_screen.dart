@@ -57,27 +57,32 @@ class _VendorSetupScreenState extends ConsumerState<VendorSetupScreen> {
 
       await db.ref('vendors/$userId').update({
         'id': userId,
+        'owner_id': userId,
+        'shop_name': _nameCtrl.text.trim(),
         'business_name': _nameCtrl.text.trim(),
         'bio': _descCtrl.text.trim().isEmpty ? null : _descCtrl.text.trim(),
-        'governorate': _selectedGov,
+        'description':
+            _descCtrl.text.trim().isEmpty ? null : _descCtrl.text.trim(),
+        'governorate': _selectedGov ?? AppConstants.cairoGovernorate,
         'area': _areaCtrl.text.trim().isEmpty ? null : _areaCtrl.text.trim(),
         'delivery_fee': _feeCtrl.text.trim().isEmpty
-            ? null
-            : double.tryParse(_feeCtrl.text),
+            ? 20.0
+            : (double.tryParse(_feeCtrl.text) ?? 20.0),
         'min_order_amount': _minOrderCtrl.text.trim().isEmpty
-            ? null
-            : double.tryParse(_minOrderCtrl.text),
+            ? 50.0
+            : (double.tryParse(_minOrderCtrl.text) ?? 50.0),
         'delivery_radius_km': _radiusCtrl.text.trim().isEmpty
-            ? null
-            : double.tryParse(_radiusCtrl.text),
+            ? 10.0
+            : (double.tryParse(_radiusCtrl.text) ?? 10.0),
         'avg_prep_time_minutes': _prepTimeCtrl.text.trim().isEmpty
-            ? null
-            : int.tryParse(_prepTimeCtrl.text),
+            ? 45
+            : (int.tryParse(_prepTimeCtrl.text) ?? 45),
         'offers_delivery': _offersDelivery,
         'offers_pickup': _offersPickup,
         'delivery_available': _offersDelivery,
         'pickup_available': _offersPickup,
         'is_active': true,
+        'is_open': true,
         'is_verified': false,
         'created_at': DateTime.now().toIso8601String(),
         'updated_at': DateTime.now().toIso8601String(),
@@ -101,8 +106,8 @@ class _VendorSetupScreenState extends ConsumerState<VendorSetupScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppColors.background,
-      appBar: AppBar(title: const Text('إعداد متجرك')),
+      backgroundColor: context.scaffoldBg,
+      appBar: AppBar(title: Text(context.tr('إعداد متجرك', 'Setup Your Kitchen'))),
       body: Form(
         key: _formKey,
         child: SingleChildScrollView(
@@ -110,12 +115,19 @@ class _VendorSetupScreenState extends ConsumerState<VendorSetupScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('أهلاً بك كبائع! 🍲', style: AppTypography.headlineMedium),
+              Text(
+                context.tr('أهلاً بك كبائع! 🍲', 'Welcome Home Chef! 🍲'),
+                style: AppTypography.headlineMedium
+                    .copyWith(color: context.textPrimary),
+              ),
               const SizedBox(height: 4),
               Text(
-                'أخبرنا عن متجرك لنساعد العملاء في العثور عليك.',
+                context.tr(
+                  'أخبرنا عن مطبخك لنساعد العملاء في العثور عليك.',
+                  'Tell us about your kitchen so customers can discover you.',
+                ),
                 style: AppTypography.bodyMedium
-                    .copyWith(color: AppColors.textSecondary),
+                    .copyWith(color: context.textSecondary),
               ),
               const SizedBox(height: 28),
               AppTextField(
@@ -135,6 +147,7 @@ class _VendorSetupScreenState extends ConsumerState<VendorSetupScreen> {
               ),
               const SizedBox(height: 14),
               DropdownButtonFormField<String>(
+                isExpanded: true,
                 value: _selectedGov,
                 decoration: const InputDecoration(
                   labelText: 'المحافظة',

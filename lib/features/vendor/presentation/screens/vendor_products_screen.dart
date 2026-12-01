@@ -22,9 +22,9 @@ class VendorProductsScreen extends ConsumerWidget {
     final productsAsync = ref.watch(myProductsProvider);
 
     return Scaffold(
-      backgroundColor: AppColors.background,
+      backgroundColor: context.scaffoldBg,
       appBar: AppBar(
-        title: const Text('منتجاتي'),
+        title: Text(context.tr('منتجاتي', 'My Dishes')),
         actions: [
           IconButton(
             icon: const Icon(Icons.add),
@@ -203,9 +203,9 @@ class _ProductTile extends StatelessWidget {
         margin: const EdgeInsets.only(bottom: 12),
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: AppColors.surface,
+          color: context.cardBg,
           borderRadius: AppRadius.card,
-          border: Border.all(color: AppColors.cardBorder),
+          border: Border.all(color: context.borderCol),
         ),
         child: Row(
           children: [
@@ -219,7 +219,8 @@ class _ProductTile extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(product['name'] as String,
-                      style: AppTypography.titleSmall),
+                      style: AppTypography.titleSmall
+                          .copyWith(color: context.textPrimary)),
                   Text(
                     '${(product['price'] as num).toStringAsFixed(0)} ج.م',
                     style: AppTypography.labelMedium

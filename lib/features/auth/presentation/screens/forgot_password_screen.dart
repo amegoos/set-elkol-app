@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+
+import '../../../../core/extensions/build_context_ext.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_typography.dart';
 import '../../../../core/widgets/app_button.dart';
 import '../../../../core/widgets/app_text_field.dart';
-import '../../../../core/extensions/build_context_ext.dart';
 import '../providers/auth_provider.dart';
 
 class ForgotPasswordScreen extends ConsumerStatefulWidget {
@@ -45,9 +46,9 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppColors.background,
+      backgroundColor: context.scaffoldBg,
       appBar: AppBar(
-        title: const Text('استعادة كلمة المرور'),
+        title: Text(context.tr('استعادة كلمة المرور', 'Reset Password')),
       ),
       body: Padding(
         padding: const EdgeInsets.all(24),
@@ -87,28 +88,35 @@ class _FormView extends StatelessWidget {
           const Icon(Icons.lock_reset, color: AppColors.primary, size: 48),
           const SizedBox(height: 20),
           Text(
-            'أدخل بريدك الإلكتروني وسنرسل لك رابط إعادة تعيين كلمة المرور.',
+            context.tr(
+              'أدخل بريدك الإلكتروني وسنرسل لك رابط إعادة تعيين كلمة المرور.',
+              'Enter your email address and we will send you a password reset link.',
+            ),
             style: AppTypography.bodyMedium
-                .copyWith(color: AppColors.textSecondary),
+                .copyWith(color: context.textSecondary),
           ),
           const SizedBox(height: 28),
           AppTextField(
             controller: emailController,
-            label: 'البريد الإلكتروني',
+            label: context.tr('البريد الإلكتروني', 'Email Address'),
             hint: 'example@email.com',
             keyboardType: TextInputType.emailAddress,
             prefix: const Icon(Icons.email_outlined, size: 20),
             validator: (v) {
-              if (v == null || v.isEmpty) return 'أدخل البريد الإلكتروني';
+              if (v == null || v.isEmpty) {
+                return context.tr(
+                    'أدخل البريد الإلكتروني', 'Enter your email address');
+              }
               if (!RegExp(r'^[\w-.]+@([\w-]+\.)+[\w-]{2,4}$').hasMatch(v)) {
-                return 'بريد إلكتروني غير صحيح';
+                return context.tr(
+                    'بريد إلكتروني غير صحيح', 'Invalid email address');
               }
               return null;
             },
           ),
           const SizedBox(height: 24),
           AppButton(
-            label: 'إرسال رابط الاسترداد',
+            label: context.tr('إرسال رابط الاسترداد', 'Send Reset Link'),
             onPressed: onSend,
             isLoading: isLoading,
           ),
@@ -133,18 +141,23 @@ class _SuccessView extends StatelessWidget {
             color: AppColors.success, size: 64),
         const SizedBox(height: 20),
         Text(
-          'تم الإرسال!',
-          style: AppTypography.headlineSmall,
+          context.tr('تم الإرسال!', 'Sent!'),
+          style: AppTypography.headlineSmall.copyWith(color: context.textPrimary),
         ),
         const SizedBox(height: 12),
         Text(
-          'تم إرسال رابط استعادة كلمة المرور إلى:\n$email\n\nتحقق من بريدك الإلكتروني.',
+          context.tr(
+            'تم إرسال رابط استعادة كلمة المرور إلى:\n$email\n\nتحقق من بريدك الإلكتروني.',
+            'A password reset link has been sent to:\n$email\n\nCheck your inbox.',
+          ),
           textAlign: TextAlign.center,
-          style:
-              AppTypography.bodyMedium.copyWith(color: AppColors.textSecondary),
+          style: AppTypography.bodyMedium.copyWith(color: context.textSecondary),
         ),
         const SizedBox(height: 32),
-        AppButton(label: 'العودة لتسجيل الدخول', onPressed: onBack),
+        AppButton(
+          label: context.tr('العودة لتسجيل الدخول', 'Back to Login'),
+          onPressed: onBack,
+        ),
       ],
     );
   }

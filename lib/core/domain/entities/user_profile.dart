@@ -12,6 +12,9 @@ class UserProfile extends Equatable {
     this.phone,
     this.email,
     this.profileImage,
+    this.governorate,
+    this.area,
+    this.isSuspended = false,
   });
 
   final String id;
@@ -19,6 +22,9 @@ class UserProfile extends Equatable {
   final String? phone;
   final String? email;
   final String? profileImage;
+  final String? governorate;
+  final String? area;
+  final bool isSuspended;
   final UserRole role;
   final DateTime createdAt;
   final DateTime updatedAt;
@@ -33,6 +39,9 @@ class UserProfile extends Equatable {
     String? phone,
     String? email,
     String? profileImage,
+    String? governorate,
+    String? area,
+    bool? isSuspended,
     UserRole? role,
     DateTime? createdAt,
     DateTime? updatedAt,
@@ -43,6 +52,9 @@ class UserProfile extends Equatable {
       phone: phone ?? this.phone,
       email: email ?? this.email,
       profileImage: profileImage ?? this.profileImage,
+      governorate: governorate ?? this.governorate,
+      area: area ?? this.area,
+      isSuspended: isSuspended ?? this.isSuspended,
       role: role ?? this.role,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
@@ -56,6 +68,9 @@ class UserProfile extends Equatable {
         phone,
         email,
         profileImage,
+        governorate,
+        area,
+        isSuspended,
         role,
         createdAt,
         updatedAt,

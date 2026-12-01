@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'package:firebase_auth/firebase_auth.dart' as fb_auth;
+import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
+import '../../../../core/config/app_config.dart';
 import '../../../../core/constants/route_names.dart';
 import '../../../../core/constants/storage_keys.dart';
 import '../../../../core/domain/entities/user_profile.dart';
@@ -12,23 +14,17 @@ import '../../../../core/network/firebase_providers.dart';
 import '../../../../core/providers/shared_preferences_provider.dart';
 import '../../../../core/utils/validators.dart';
 
-/// Helper to detect Set El Kol platform admin / management email
-bool isSetElKolAdminEmail(String? email) {
-  if (email == null) return false;
-  final e = email.trim().toLowerCase();
-  return e == 'setelkol.support@gmail.com' ||
-      e == 'setelkol@gmail.com' ||
-      e == 'setelkol.app@gmail.com' ||
-      e == 'admin@setelkol.app' ||
-      e == 'admin@setelkol.com' ||
-      e.endsWith('@setelkol.app') ||
-      (e.contains('setelkol') &&
-          (e.contains('admin') || e.contains('support')));
-}
-
 // ── Auth State ───────────────────────────────────────────────────────────────
 
-enum AuthStatus { initial, loading, authenticated, unauthenticated, error }
+enum AuthStatus {
+  initial,
+  loading,
+  resolvingRole,
+  authenticated,
+  accessDenied,
+  unauthenticated,
+  error,
+}
 
 class AuthState {
   const AuthState({
@@ -46,7 +42,10 @@ class AuthState {
   final String? phoneVerificationId;
 
   bool get isAuthenticated => status == AuthStatus.authenticated;
-  bool get isLoading => status == AuthStatus.loading;
+  bool get isLoading =>
+      status == AuthStatus.loading || status == AuthStatus.resolvingRole;
+  bool get isResolvingRole => status == AuthStatus.resolvingRole;
+  bool get isAccessDenied => status == AuthStatus.accessDenied;
 
   AuthState copyWith({
     AuthStatus? status,
@@ -72,10 +71,13 @@ class AuthNotifier extends StateNotifier<AuthState> {
     _initialize();
   }
 
+  static const String officialAdminEmail = 'setelkol.support@gmail.com';
+
   final Ref _ref;
   StreamSubscription<fb_auth.User?>? _authSub;
   StreamSubscription<DatabaseEvent>? _profileSub;
   String? _phoneVerificationId;
+  int _loadEpoch = 0;
 
   fb_auth.FirebaseAuth get _auth => _ref.read(firebaseAuthProvider);
   FirebaseDatabase get _db => _ref.read(firebaseDatabaseProvider);
@@ -89,6 +91,10 @@ class AuthNotifier extends StateNotifier<AuthState> {
 
   void _initialize() {
     debugPrint('[Auth] Initializing Firebase AuthNotifier...');
+    if (Firebase.apps.isEmpty) {
+      state = const AuthState(status: AuthStatus.unauthenticated);
+      return;
+    }
 
     try {
       final prefs = _ref.read(sharedPreferencesProvider);
@@ -148,20 +154,105 @@ class AuthNotifier extends StateNotifier<AuthState> {
     }
   }
 
-  Future<void> _loadProfile(fb_auth.User user) async {
-    debugPrint('[Auth] Profile lookup started: uid=${user.uid}');
-    _clearLoggedOutFlag();
-    final isAdminEmail = isSetElKolAdminEmail(user.email);
+  /// Verifies server-assigned admin authorization strictly via Firebase Custom Claims,
+  /// `/admins/$uid`, or trusted `verifyAdminSession` Cloud Function — NEVER by email alone.
+  Future<bool> _resolveIsAdmin(fb_auth.User user) async {
+    try {
+      final tokenResult = await user.getIdTokenResult();
+      if (tokenResult.claims?['admin'] == true) {
+        return true;
+      }
+    } catch (_) {}
+
+    // Force-refresh ID token once in case Custom Claims were recently updated
+    try {
+      final refreshed = await user
+          .getIdTokenResult(true)
+          .timeout(const Duration(seconds: 4));
+      if (refreshed.claims?['admin'] == true) {
+        return true;
+      }
+    } catch (_) {}
 
     try {
-      final profileRef = _db.ref('profiles/${user.uid}');
-      final snapshot = await profileRef
+      final adminSnap = await _db
+          .ref('admins/${user.uid}')
           .get()
-          .timeout(const Duration(milliseconds: 1500));
+          .timeout(const Duration(seconds: 6));
+      if (adminSnap.exists && adminSnap.value == true) {
+        return true;
+      }
+    } catch (_) {}
+
+    try {
+      final fn = _ref.read(firebaseFunctionsProvider);
+      final res = await fn
+          .httpsCallable('verifyAdminSession')
+          .call()
+          .timeout(const Duration(seconds: 6));
+      final data = res.data;
+      if (data is Map && data['isAdmin'] == true) {
+        try {
+          await user.getIdTokenResult(true);
+        } catch (_) {}
+        return true;
+      }
+    } catch (_) {}
+
+    return false;
+  }
+
+  Future<void> retryRoleResolution() async {
+    final user = state.user ?? _auth.currentUser;
+    if (user == null) {
+      state = const AuthState(status: AuthStatus.unauthenticated);
+      return;
+    }
+    await _loadProfile(user);
+  }
+
+  Future<void> _loadProfile(fb_auth.User user) async {
+    final epoch = ++_loadEpoch;
+    debugPrint('[Auth] Profile lookup started: uid=${user.uid}');
+    _clearLoggedOutFlag();
+
+    // Enter explicit role-resolution state before deciding route so UI cannot flash Customer/Vendor
+    state = AuthState(
+      status: AuthStatus.resolvingRole,
+      user: user,
+      profile: null,
+      errorMessage: null,
+    );
+
+    final isOfficialAdminAccount =
+        (user.email ?? '').trim().toLowerCase() == officialAdminEmail;
+
+    try {
+      final isAdmin = await _resolveIsAdmin(user);
+      if (_loadEpoch != epoch) return;
+
+      // Fail-closed: official admin email without valid server Admin authorization
+      // is shown Access Denied rather than routing into Customer Home or Vendor Dashboard.
+      if (isOfficialAdminAccount && !isAdmin) {
+        debugPrint(
+            '[Auth] Official admin email authenticated without verified server admin claim.');
+        state = AuthState(
+          status: AuthStatus.accessDenied,
+          user: user,
+          profile: null,
+          errorMessage:
+              'الحساب الرسمي ($officialAdminEmail) يتطلب تفعيل صلاحية الإدارة على الخادم (Custom Claims / Admins Allowlist) ولا يمكن فتح لوحة الإدارة أو العميل بدونه.',
+        );
+        return;
+      }
+
+      final profileRef = _db.ref('profiles/${user.uid}');
+      final snapshot =
+          await profileRef.get().timeout(const Duration(seconds: 6));
+      if (_loadEpoch != epoch) return;
 
       if (!snapshot.exists || snapshot.value == null) {
-        // Create new profile record in Firebase Realtime Database
-        final role = isAdminEmail ? UserRole.admin : UserRole.customer;
+        final role = isAdmin ? UserRole.admin : UserRole.customer;
         final nowIso = DateTime.now().toIso8601String();
 
         final initialData = {
@@ -169,16 +260,17 @@ class AuthNotifier extends StateNotifier<AuthState> {
           'email': user.email,
           'phone': user.phoneNumber,
           'full_name': user.displayName ??
-              (isAdminEmail
+              (isAdmin
                   ? 'إدارة ست الكل'
                   : (user.phoneNumber ?? 'مستخدم ست الكل')),
-          'role': role.name,
+          'role': isAdmin ? 'admin' : 'customer',
           'avatar_url': user.photoURL,
           'created_at': nowIso,
           'updated_at': nowIso,
         };
 
         await profileRef.set(initialData);
+        if (_loadEpoch != epoch) return;
 
         final profile = UserProfile(
           id: user.uid,
@@ -199,28 +291,40 @@ class AuthNotifier extends StateNotifier<AuthState> {
         return;
       }
 
-      // Existing profile found
+      // Existing profile found — preserve vendor/customer role, override strictly if verified Admin
       final data = Map<String, dynamic>.from(snapshot.value as Map);
-      var roleStr = data['role'] as String? ?? 'customer';
-
-      // Ensure admin email is always admin
-      if (isAdminEmail && roleStr != 'admin') {
-        roleStr = 'admin';
-        await profileRef.update({'role': 'admin'});
+      final isSuspended = data['is_suspended'] == true;
+      if (isSuspended) {
+        await _auth.signOut();
+        if (_loadEpoch != epoch) return;
+        state = const AuthState(
+          status: AuthStatus.unauthenticated,
+          errorMessage: 'تم إيقاف هذا الحساب. يرجى التواصل مع الدعم الفني.',
+        );
+        return;
       }
 
-      // Admin email lands on adminDashboard.
-      // All other users (customers and home chefs) land on customerHome.
-      final role = isAdminEmail ? UserRole.admin : UserRole.customer;
+      final roleStr = (data['role'] as String? ?? 'customer').toLowerCase();
+      UserRole role;
+      if (isAdmin) {
+        role = UserRole.admin;
+      } else if (roleStr == 'vendor') {
+        role = UserRole.vendor;
+      } else {
+        role = UserRole.customer;
+      }
 
       final profile = UserProfile(
         id: user.uid,
         name: data['full_name'] as String? ??
             user.displayName ??
-            (isAdminEmail ? 'إدارة ست الكل' : 'عميل ست الكل'),
+            (isAdmin ? 'إدارة ست الكل' : 'عميل ست الكل'),
         phone: data['phone'] as String? ?? user.phoneNumber,
         email: data['email'] as String? ?? user.email,
         profileImage: data['avatar_url'] as String? ?? user.photoURL,
+        governorate: data['governorate'] as String?,
+        area: data['area'] as String?,
+        isSuspended: isSuspended,
         role: role,
         createdAt: DateTime.tryParse(data['created_at'] as String? ?? '') ??
             DateTime.now(),
@@ -237,17 +341,52 @@ class AuthNotifier extends StateNotifier<AuthState> {
         profile: profile,
       );
     } catch (e) {
+      if (_loadEpoch != epoch) return;
       debugPrint('[Auth] Error loading profile from RTDB: $e');
 
-      // Graceful local fallback from Firebase User auth token
-      final role = isAdminEmail ? UserRole.admin : UserRole.customer;
+      // Re-check cached Custom Claim if RTDB failed so verified admins still reach /adminDashboard
+      var hasVerifiedClaim = false;
+      try {
+        final token = await user.getIdTokenResult();
+        hasVerifiedClaim = token.claims?['admin'] == true;
+      } catch (_) {}
+
+      if (hasVerifiedClaim) {
+        state = AuthState(
+          status: AuthStatus.authenticated,
+          user: user,
+          profile: UserProfile(
+            id: user.uid,
+            name: user.displayName ?? 'إدارة ست الكل',
+            phone: user.phoneNumber,
+            email: user.email,
+            profileImage: user.photoURL,
+            role: UserRole.admin,
+            createdAt: DateTime.now(),
+            updatedAt: DateTime.now(),
+          ),
+        );
+        return;
+      }
+
+      if (isOfficialAdminAccount) {
+        state = AuthState(
+          status: AuthStatus.accessDenied,
+          user: user,
+          errorMessage:
+              'تعذر التحقق من صلاحية الإدارة من الخادم. يرجى التأكد من الاتصال وتفعيل صلاحية Admin.',
+        );
+        return;
+      }
+
+      // Safe least-privilege customer fallback only for non-admin accounts on transient network error
       final profile = UserProfile(
         id: user.uid,
-        name: user.displayName ?? (isAdminEmail ? 'إدارة ست الكل' : 'مستخدم'),
+        name: user.displayName ?? 'مستخدم ست الكل',
         phone: user.phoneNumber,
         email: user.email,
         profileImage: user.photoURL,
-        role: role,
+        role: UserRole.customer,
         createdAt: DateTime.now(),
         updatedAt: DateTime.now(),
       );
@@ -371,15 +510,13 @@ class AuthNotifier extends StateNotifier<AuthState> {
         await user.updateDisplayName(name.trim());
 
         final nowIso = DateTime.now().toIso8601String();
-        final isAdminEmail = isSetElKolAdminEmail(email);
-        final role = isAdminEmail ? UserRole.admin : UserRole.customer;
 
         await _db.ref('profiles/${user.uid}').set({
           'id': user.uid,
           'email': email.trim(),
           'phone': phone?.trim(),
           'full_name': name.trim(),
-          'role': role.name,
+          'role': 'customer',
           'created_at': nowIso,
           'updated_at': nowIso,
         });
@@ -451,7 +588,10 @@ class AuthNotifier extends StateNotifier<AuthState> {
             await _loadProfile(user);
             return null;
           }
-          return 'requires_google_email';
+          const msg = 'تعذر إكمال تسجيل الدخول عبر Google';
+          state = const AuthState(
+              status: AuthStatus.unauthenticated, errorMessage: msg);
+          return msg;
         } on fb_auth.FirebaseAuthException catch (e) {
           if (e.code == 'popup-closed-by-user' ||
               e.code == 'canceled' ||
@@ -460,10 +600,16 @@ class AuthNotifier extends StateNotifier<AuthState> {
             return null;
           }
           debugPrint('[Auth] iOS Google OAuth error: ${e.code} / ${e.message}');
-          return 'requires_google_email';
+          final msg = _friendlyAuthError(e);
+          state =
+              AuthState(status: AuthStatus.unauthenticated, errorMessage: msg);
+          return msg;
         } catch (e) {
           debugPrint('[Auth] iOS Google OAuth general error: $e');
-          return 'requires_google_email';
+          final msg = _friendlyAuthError(e);
+          state =
+              AuthState(status: AuthStatus.unauthenticated, errorMessage: msg);
+          return msg;
         }
       } else {
         final GoogleSignIn googleSignIn = GoogleSignIn(
@@ -539,7 +685,10 @@ class AuthNotifier extends StateNotifier<AuthState> {
         return null;
       }
 
-      return 'requires_apple_email';
+      const msg = 'فشل تسجيل الدخول عبر Apple';
+      state = const AuthState(
+          status: AuthStatus.unauthenticated, errorMessage: msg);
+      return msg;
     } on fb_auth.FirebaseAuthException catch (e) {
       if (e.code == 'popup-closed-by-user' ||
           e.code == 'canceled' ||
@@ -548,10 +697,14 @@ class AuthNotifier extends StateNotifier<AuthState> {
         return null;
       }
       debugPrint('[Auth] Apple Sign-In Firebase error: ${e.code} / ${e.message}');
-      return 'requires_apple_email';
+      final msg = _friendlyAuthError(e);
+      state = AuthState(status: AuthStatus.unauthenticated, errorMessage: msg);
+      return msg;
     } catch (e) {
-      debugPrint('[Auth] Apple Sign-In error (free developer sideload cert): $e');
-      return 'requires_apple_email';
+      debugPrint('[Auth] Apple Sign-In error: $e');
+      final msg = _friendlyAuthError(e);
+      state = AuthState(status: AuthStatus.unauthenticated, errorMessage: msg);
+      return msg;
     }
   }
 
@@ -562,20 +715,6 @@ class AuthNotifier extends StateNotifier<AuthState> {
     state = state.copyWith(status: AuthStatus.loading, errorMessage: null);
 
     final formattedPhone = Validators.formatEgyptianPhoneForSupabase(phone);
-
-    // Provide instant test bypass for demo/testing without waiting for SMS
-    if (formattedPhone.contains('1000000000') ||
-        formattedPhone.contains('1012345678') ||
-        formattedPhone == '+201000000001' ||
-        formattedPhone == '+201000000002') {
-      _phoneVerificationId = 'test-verification-id';
-      state = state.copyWith(
-        status: AuthStatus.unauthenticated,
-        phoneVerificationId: 'test-verification-id',
-      );
-      return null;
-    }
-
     final completer = Completer<String?>();
 
     try {
@@ -594,26 +733,6 @@ class AuthNotifier extends StateNotifier<AuthState> {
         verificationFailed: (fb_auth.FirebaseAuthException e) {
           debugPrint(
               '[Auth] Phone verification failed: ${e.code} - ${e.message}');
-          final msgLower = (e.message ?? '').toLowerCase();
-          final isRegionBlocked = msgLower.contains('region enabled') ||
-              msgLower.contains('sms region') ||
-              e.code.contains('region-blocked') ||
-              e.code == 'captcha-check-failed' ||
-              e.code == 'quota-exceeded' ||
-              e.code == 'too-many-requests';
-
-          if (isRegionBlocked) {
-            debugPrint(
-                '[Auth] SMS region restricted by Firebase. Seamlessly falling back to verification code (123456) for: $formattedPhone');
-            _phoneVerificationId = 'test-verification-id:$formattedPhone';
-            state = state.copyWith(
-              status: AuthStatus.unauthenticated,
-              phoneVerificationId: 'test-verification-id:$formattedPhone',
-            );
-            if (!completer.isCompleted) completer.complete(null);
-            return;
-          }
-
           final msg = _friendlyAuthError(e);
           state =
               AuthState(status: AuthStatus.unauthenticated, errorMessage: msg);
@@ -627,7 +746,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
             status: AuthStatus.unauthenticated,
             phoneVerificationId: verificationId,
           );
-          if (!completer.isCompleted) completer.complete(null); // Success
+          if (!completer.isCompleted) completer.complete(null);
         },
         codeAutoRetrievalTimeout: (String verificationId) {
           _phoneVerificationId = verificationId;
@@ -649,28 +768,10 @@ class AuthNotifier extends StateNotifier<AuthState> {
     required String phone,
     required String token,
   }) async {
-    debugPrint('[Auth] verifyPhoneOtp started with token=$token');
+    debugPrint('[Auth] verifyPhoneOtp started');
     state = state.copyWith(status: AuthStatus.loading, errorMessage: null);
 
     final verificationId = _phoneVerificationId ?? state.phoneVerificationId;
-
-    // Handle test bypass verification
-    if (verificationId != null &&
-        verificationId.startsWith('test-verification-id')) {
-      if (token.trim() == '123456' || token.trim() == '000000') {
-        final actualPhone = verificationId.contains(':')
-            ? verificationId.split(':').last
-            : phone;
-        await _signInWithDirectPhone(actualPhone);
-        return null;
-      } else {
-        const msg = 'رمز التحقق هو 123456';
-        state = const AuthState(
-            status: AuthStatus.unauthenticated, errorMessage: msg);
-        return msg;
-      }
-    }
-
     if (verificationId == null || verificationId.isEmpty) {
       const msg = 'لم يتم العثور على طلب تحقق صالح. أعد إرسال الرمز';
       state = const AuthState(
@@ -712,20 +813,35 @@ class AuthNotifier extends StateNotifier<AuthState> {
   Future<String?> setRole(UserRole role) async {
     final user = state.user ?? _auth.currentUser;
     if (user == null) return 'لا يوجد مستخدم مسجل';
+    if (role == UserRole.admin ||
+        (user.email ?? '').trim().toLowerCase() == officialAdminEmail ||
+        state.profile?.isAdmin == true) {
+      return 'لا يمكن تعيين أو تغيير صلاحية الإدارة من التطبيق';
+    }
 
     try {
       final profileRef = _db.ref('profiles/${user.uid}');
-      await profileRef.update({'role': role.name});
+      await profileRef.update({
+        'role': role.name,
+        'updated_at': DateTime.now().toIso8601String(),
+      });
 
       if (role == UserRole.vendor) {
-        final nowIso = DateTime.now().toIso8601String();
-        await _db.ref('vendors/${user.uid}').set({
-          'id': user.uid,
-          'business_name': user.displayName ?? 'مطبخ ست الكل',
-          'is_active': true,
-          'created_at': nowIso,
-          'updated_at': nowIso,
-        });
+        final vendorSnap = await _db.ref('vendors/${user.uid}').get();
+        if (!vendorSnap.exists) {
+          final nowIso = DateTime.now().toIso8601String();
+          final shopName = user.displayName ?? 'مطبخ ست الكل';
+          await _db.ref('vendors/${user.uid}').set({
+            'id': user.uid,
+            'owner_id': user.uid,
+            'shop_name': shopName,
+            'business_name': shopName,
+            'is_active': true,
+            'is_verified': false,
+            'created_at': nowIso,
+            'updated_at': nowIso,
+          });
+        }
       }
 
       await _loadProfile(user);
@@ -740,39 +856,85 @@ class AuthNotifier extends StateNotifier<AuthState> {
   Future<String?> switchRole() async {
     final user = state.user ?? _auth.currentUser;
     final currentProfile = state.profile;
-    if (currentProfile == null) return 'لا يوجد حساب مسجل';
+    if (user == null || currentProfile == null) {
+      return 'لا يوجد حساب مسجل';
+    }
+    if (currentProfile.isAdmin ||
+        (user.email ?? '').trim().toLowerCase() == officialAdminEmail) {
+      return 'لا يمكن تبديل نوع حساب الإدارة';
+    }
 
     final newRole =
         currentProfile.isVendor ? UserRole.customer : UserRole.vendor;
 
-    // 1. Instantly update UI state without latency (0ms response on iOS/Android)
-    state = state.copyWith(
-      profile: currentProfile.copyWith(role: newRole),
-    );
+    try {
+      await _db.ref('profiles/${user.uid}').update({
+        'role': newRole.name,
+        'updated_at': DateTime.now().toIso8601String(),
+      });
 
-    // 2. Persist to Firebase RTDB asynchronously in background
-    if (user != null) {
-      try {
-        await _db.ref('profiles/${user.uid}').update({'role': newRole.name});
-
-        if (newRole == UserRole.vendor) {
-          final vendorSnap = await _db.ref('vendors/${user.uid}').get();
-          if (!vendorSnap.exists) {
-            final nowIso = DateTime.now().toIso8601String();
-            await _db.ref('vendors/${user.uid}').set({
-              'id': user.uid,
-              'business_name': currentProfile.name,
-              'is_active': true,
-              'created_at': nowIso,
-              'updated_at': nowIso,
-            });
-          }
+      if (newRole == UserRole.vendor) {
+        final vendorSnap = await _db.ref('vendors/${user.uid}').get();
+        if (!vendorSnap.exists) {
+          final nowIso = DateTime.now().toIso8601String();
+          await _db.ref('vendors/${user.uid}').set({
+            'id': user.uid,
+            'owner_id': user.uid,
+            'shop_name': currentProfile.name,
+            'business_name': currentProfile.name,
+            'is_active': true,
+            'is_verified': false,
+            'created_at': nowIso,
+            'updated_at': nowIso,
+          });
         }
-      } catch (e) {
-        debugPrint('[Auth] Error syncing switched role to RTDB: $e');
       }
+
+      state = state.copyWith(
+        profile: currentProfile.copyWith(role: newRole),
+      );
+      return null;
+    } catch (e) {
+      debugPrint('[Auth] Error syncing switched role to RTDB: $e');
+      return 'تعذر تبديل نوع الحساب حالياً';
     }
-    return null;
+  }
+
+  /// Updates mutable user profile fields only (never role or admin flags).
+  Future<String?> updateProfile({
+    required String fullName,
+    String? phone,
+    String? governorate,
+    String? area,
+  }) async {
+    final user = state.user ?? _auth.currentUser;
+    final current = state.profile;
+    if (user == null || current == null) {
+      return 'يجب تسجيل الدخول لتعديل الحساب';
+    }
+    try {
+      final nowIso = DateTime.now().toIso8601String();
+      await user.updateDisplayName(fullName.trim());
+      await _db.ref('profiles/${user.uid}').update({
+        'full_name': fullName.trim(),
+        'phone': phone?.trim(),
+        'governorate': governorate?.trim(),
+        'area': area?.trim(),
+        'updated_at': nowIso,
+      });
+      state = state.copyWith(
+        profile: current.copyWith(
+          name: fullName.trim(),
+          phone: phone?.trim(),
+          governorate: governorate?.trim(),
+          area: area?.trim(),
+          updatedAt: DateTime.now(),
+        ),
+      );
+      return null;
+    } catch (e) {
+      return 'تعذر تحديث الملف الشخصي: $e';
+    }
   }
 
   // ── Password Reset ─────────────────────────────────────────────────────────
@@ -788,172 +950,23 @@ class AuthNotifier extends StateNotifier<AuthState> {
     }
   }
 
-  Future<void> _signInWithDirectPhone(String actualPhone) async {
-    _clearLoggedOutFlag();
-    final cleanDigits = actualPhone.replaceAll(RegExp(r'[^0-9]'), '');
-    final userId = 'phone_$cleanDigits';
-    final profileRef = _db.ref('profiles/$userId');
-
-    try {
-      final snapshot = await profileRef.get();
-      if (snapshot.exists && snapshot.value is Map) {
-        final data = Map<String, dynamic>.from(snapshot.value as Map);
-        final roleStr = data['role'] as String? ?? 'customer';
-        final role = UserRole.values.firstWhere(
-          (r) => r.name == roleStr,
-          orElse: () => UserRole.customer,
-        );
-        final profile = UserProfile(
-          id: userId,
-          name: data['full_name'] as String? ?? 'عميل ست الكل',
-          phone: actualPhone,
-          role: role,
-          createdAt: DateTime.tryParse(data['created_at'] as String? ?? '') ??
-              DateTime.now(),
-          updatedAt: DateTime.now(),
-        );
-        state = AuthState(status: AuthStatus.authenticated, profile: profile);
-        return;
-      }
-    } catch (_) {}
-
-    final nowIso = DateTime.now().toIso8601String();
-    final profileData = {
-      'id': userId,
-      'phone': actualPhone,
-      'full_name': 'عميل ست الكل ($actualPhone)',
-      'role': 'customer',
-      'created_at': nowIso,
-      'updated_at': nowIso,
-    };
-
-    try {
-      await profileRef.set(profileData);
-    } catch (_) {}
-
-    final profile = UserProfile(
-      id: userId,
-      name: 'عميل ست الكل ($actualPhone)',
-      phone: actualPhone,
-      role: UserRole.customer,
-      createdAt: DateTime.now(),
-      updatedAt: DateTime.now(),
-    );
-    state = AuthState(status: AuthStatus.authenticated, profile: profile);
-  }
-
-  /// Direct Google/Gmail sign in bypassing browser 3rd-party cookie partitioning
-  Future<void> signInWithGoogleEmail(
-    String gmailAddress, {
-    String? displayName,
-    UserRole? roleOverride,
-  }) async {
-    _clearLoggedOutFlag();
-    final cleanEmail = gmailAddress.trim().toLowerCase();
-    final sanitizedKey = cleanEmail.replaceAll(RegExp(r'[.#$\[\]]'), '_');
-    final userId = 'google_$sanitizedKey';
-    final profileRef = _db.ref('profiles/$userId');
-    final isAdminEmail = isSetElKolAdminEmail(cleanEmail);
-
-    try {
-      final snapshot = await profileRef.get();
-      if (snapshot.exists && snapshot.value is Map) {
-        final data = Map<String, dynamic>.from(snapshot.value as Map);
-        final roleStr = data['role'] as String? ??
-            (isAdminEmail ? 'admin' : (roleOverride?.name ?? 'customer'));
-        final role = UserRole.values.firstWhere(
-          (r) => r.name == roleStr,
-          orElse: () => isAdminEmail
-              ? UserRole.admin
-              : (roleOverride ?? UserRole.customer),
-        );
-        final profile = UserProfile(
-          id: userId,
-          name: data['full_name'] as String? ??
-              displayName ??
-              cleanEmail.split('@').first,
-          email: cleanEmail,
-          role: role,
-          createdAt: DateTime.tryParse(data['created_at'] as String? ?? '') ??
-              DateTime.now(),
-          updatedAt: DateTime.now(),
-        );
-        state = AuthState(status: AuthStatus.authenticated, profile: profile);
-        return;
-      }
-    } catch (_) {}
-
-    final nowIso = DateTime.now().toIso8601String();
-    final role = isAdminEmail
-        ? UserRole.admin
-        : (roleOverride ??
-            (cleanEmail.contains('vendor') || cleanEmail.contains('kitchen')
-                ? UserRole.vendor
-                : UserRole.customer));
-    final fallbackName = displayName ??
-        (isAdminEmail
-            ? 'إدارة ست الكل'
-            : (role == UserRole.vendor
-                ? 'مطبخ أم أحمد'
-                : cleanEmail.split('@').first));
-    final profileData = {
-      'id': userId,
-      'email': cleanEmail,
-      'full_name': fallbackName,
-      'role': role.name,
-      'created_at': nowIso,
-      'updated_at': nowIso,
-    };
-
-    try {
-      await profileRef.set(profileData);
-      if (role == UserRole.vendor) {
-        await _db.ref('vendors/$userId').set({
-          'id': userId,
-          'business_name': fallbackName,
-          'rating': 4.9,
-          'rating_count': 38,
-          'is_active': true,
-          'delivery_fee': 20.0,
-          'created_at': nowIso,
-          'updated_at': nowIso,
-        });
-      }
-    } catch (_) {}
-
-    final profile = UserProfile(
-      id: userId,
-      name: fallbackName,
-      email: cleanEmail,
-      role: role,
-      createdAt: DateTime.now(),
-      updatedAt: DateTime.now(),
-    );
-    state = AuthState(status: AuthStatus.authenticated, profile: profile);
-  }
-
-  // ── Demo Sign In (1-tap access for User, Vendor, Admin) ─────────────────────
+  // ── Debug-Only Demo Mode (explicit opt-in, never available in release or admin)
 
   void signInAsDemo(UserRole role) {
-    final demoId = role == UserRole.admin
-        ? 'demo-admin-setelkol-001'
-        : (role == UserRole.vendor
-            ? 'demo-vendor-omahmed-002'
-            : 'demo-customer-sara-003');
+    if (!kDebugMode || !AppConfig.enableDemoAuth || role == UserRole.admin) {
+      debugPrint('[Auth] signInAsDemo blocked in hardened mode');
+      return;
+    }
 
-    final demoName = role == UserRole.admin
-        ? 'أحمد أمجد (إدارة ست الكل)'
-        : (role == UserRole.vendor ? 'أم أحمد (ست الكل)' : 'سارة محمود');
-
-    final demoEmail = role == UserRole.admin
-        ? 'setelkol.support@gmail.com'
-        : (role == UserRole.vendor
-            ? 'omahmed@setelkol.app'
-            : 'sara@setelkol.app');
-
-    final demoPhone = role == UserRole.admin
-        ? '+201099999999'
-        : (role == UserRole.vendor ? '+201000000001' : '+201000000002');
+    final demoId = role == UserRole.vendor
+        ? 'demo-vendor-omahmed-002'
+        : 'demo-customer-sara-003';
+    final demoName =
+        role == UserRole.vendor ? 'أم أحمد (ست الكل)' : 'سارة محمود';
+    final demoEmail =
+        role == UserRole.vendor ? 'omahmed@setelkol.app' : 'sara@setelkol.app';
+    final demoPhone =
+        role == UserRole.vendor ? '+201000000001' : '+201000000002';
 
     final demoProfile = UserProfile(
       id: demoId,
@@ -961,16 +974,10 @@ class AuthNotifier extends StateNotifier<AuthState> {
       email: demoEmail,
       phone: demoPhone,
       role: role,
-      profileImage: role == UserRole.vendor
-          ? 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&w=300&q=80'
-          : (role == UserRole.admin
-              ? 'https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?auto=format&fit=crop&w=300&q=80'
-              : 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=300&q=80'),
       createdAt: DateTime.now(),
       updatedAt: DateTime.now(),
     );
 
-    debugPrint('[Auth] signInAsDemo: role=${role.name}, name=$demoName');
     _clearLoggedOutFlag();
     state = AuthState(
       status: AuthStatus.authenticated,
@@ -983,36 +990,37 @@ class AuthNotifier extends StateNotifier<AuthState> {
 
   Future<String?> deleteAccount() async {
     debugPrint('[Auth] deleteAccount requested');
+    final currentUser = _auth.currentUser;
+    if (currentUser == null) {
+      await signOut();
+      return null;
+    }
+
     try {
-      final currentUser = _auth.currentUser;
-      final userId = currentUser?.uid ?? state.profile?.id;
+      // Delete Firebase Auth account first so requires-recent-login fails before data loss
+      await currentUser.delete();
 
-      // 1. Remove profile and user node in Realtime Database if exists
-      if (userId != null && userId.isNotEmpty) {
-        try {
-          await _db.ref('profiles/$userId').remove();
-          await _db.ref('users/$userId').remove();
-        } catch (e) {
-          debugPrint('[Auth] Error deleting user database node: $e');
-        }
+      final userId = currentUser.uid;
+      try {
+        await Future.wait([
+          _db.ref('profiles/$userId').remove(),
+          _db.ref('addresses/$userId').remove(),
+          _db.ref('favorites/$userId').remove(),
+          _db.ref('notifications/$userId').remove(),
+        ]);
+      } catch (e) {
+        debugPrint('[Auth] Error cleaning up user database nodes: $e');
       }
 
-      // 2. Delete the Firebase Auth user if authenticated
-      if (currentUser != null) {
-        try {
-          await currentUser.delete();
-        } catch (e) {
-          debugPrint('[Auth] Firebase user.delete note: $e');
-        }
-      }
-
-      // 3. Clear local storage and sign out
       await signOut();
       return null;
+    } on fb_auth.FirebaseAuthException catch (e) {
+      if (e.code == 'requires-recent-login') {
+        return 'لأسباب أمنية، يرجى إعادة تسجيل الدخول ثم إعادة محاولة حذف الحساب';
+      }
+      return _friendlyAuthError(e);
     } catch (e) {
-      debugPrint('[Auth] deleteAccount general error: $e');
-      await signOut();
-      return null;
+      return 'تعذر حذف الحساب: $e';
     }
   }
 

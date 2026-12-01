@@ -4,36 +4,42 @@ import 'package:equatable/equatable.dart';
 class Vendor extends Equatable {
   const Vendor({
     required this.id,
-    required this.name, // Maps to business_name in DB
+    required this.name,
     required this.isActive,
-    required this.offersDelivery, // Maps to delivery_available
-    required this.offersPickup, // Maps to pickup_available
+    required this.offersDelivery,
+    required this.offersPickup,
     required this.createdAt,
-    this.logoUrl, // Maps to cover_image
-    this.description, // Maps to bio
+    this.logoUrl,
+    this.coverUrl,
+    this.description,
     this.governorate,
     this.area,
     this.rating,
     this.totalReviews,
     this.deliveryFee,
-    this.minOrder, // Maps to min_order_amount
+    this.minOrder,
     this.deliveryRadiusKm,
     this.avgPrepTimeMinutes,
     this.latitude,
     this.longitude,
     this.isVerified,
+    this.isOpen = true,
+    this.openTime,
+    this.closeTime,
     this.updatedAt,
   });
 
   final String id;
   final String name;
   final String? logoUrl;
+  final String? coverUrl;
   final String? description;
   final String? governorate;
   final String? area;
   final double? rating;
   final int? totalReviews;
   final bool isActive;
+  final bool isOpen;
   final bool offersDelivery;
   final bool offersPickup;
   final double? deliveryFee;
@@ -43,6 +49,8 @@ class Vendor extends Equatable {
   final double? latitude;
   final double? longitude;
   final bool? isVerified;
+  final String? openTime;
+  final String? closeTime;
   final DateTime createdAt;
   final DateTime? updatedAt;
 
@@ -50,12 +58,14 @@ class Vendor extends Equatable {
     String? id,
     String? name,
     String? logoUrl,
+    String? coverUrl,
     String? description,
     String? governorate,
     String? area,
     double? rating,
     int? totalReviews,
     bool? isActive,
+    bool? isOpen,
     bool? offersDelivery,
     bool? offersPickup,
     double? deliveryFee,
@@ -65,6 +75,8 @@ class Vendor extends Equatable {
     double? latitude,
     double? longitude,
     bool? isVerified,
+    String? openTime,
+    String? closeTime,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) {
@@ -72,12 +84,14 @@ class Vendor extends Equatable {
       id: id ?? this.id,
       name: name ?? this.name,
       logoUrl: logoUrl ?? this.logoUrl,
+      coverUrl: coverUrl ?? this.coverUrl,
       description: description ?? this.description,
       governorate: governorate ?? this.governorate,
       area: area ?? this.area,
       rating: rating ?? this.rating,
       totalReviews: totalReviews ?? this.totalReviews,
       isActive: isActive ?? this.isActive,
+      isOpen: isOpen ?? this.isOpen,
       offersDelivery: offersDelivery ?? this.offersDelivery,
       offersPickup: offersPickup ?? this.offersPickup,
       deliveryFee: deliveryFee ?? this.deliveryFee,
@@ -87,6 +101,8 @@ class Vendor extends Equatable {
       latitude: latitude ?? this.latitude,
       longitude: longitude ?? this.longitude,
       isVerified: isVerified ?? this.isVerified,
+      openTime: openTime ?? this.openTime,
+      closeTime: closeTime ?? this.closeTime,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
@@ -97,12 +113,14 @@ class Vendor extends Equatable {
         id,
         name,
         logoUrl,
+        coverUrl,
         description,
         governorate,
         area,
         rating,
         totalReviews,
         isActive,
+        isOpen,
         offersDelivery,
         offersPickup,
         deliveryFee,
@@ -112,6 +130,8 @@ class Vendor extends Equatable {
         latitude,
         longitude,
         isVerified,
+        openTime,
+        closeTime,
         createdAt,
         updatedAt,
       ];

@@ -252,6 +252,16 @@ class DemoDataService extends ChangeNotifier {
           name: 'وجبات عائلية',
           nameEn: 'Family Meals',
           sortOrder: 11),
+      const Category(
+          id: 'cat-12',
+          name: 'مشروبات وعصائر',
+          nameEn: 'Drinks & Juices',
+          sortOrder: 12),
+      const Category(
+          id: 'cat-13',
+          name: 'أطباق رمضان',
+          nameEn: 'Ramadan Specials',
+          sortOrder: 13),
     ];
 
     _vendors = [

@@ -16,7 +16,14 @@ class Product extends Equatable {
     required this.additionalImages,
     required this.createdAt,
     required this.updatedAt,
+    this.nameEn,
     this.description,
+    this.ingredients,
+    this.allergens,
+    this.servingSize,
+    this.discountPrice,
+    this.rating,
+    this.totalReviews,
     this.imageUrl,
     this.availableQuantity,
     this.preparationTimeMinutes,
@@ -29,8 +36,15 @@ class Product extends Equatable {
   final String vendorId;
   final String categoryId;
   final String name;
+  final String? nameEn;
   final String? description;
+  final String? ingredients;
+  final String? allergens;
+  final String? servingSize;
   final double price;
+  final double? discountPrice;
+  final double? rating;
+  final int? totalReviews;
   final String? imageUrl;
   final List<String> additionalImages;
   final int? availableQuantity;
@@ -45,6 +59,11 @@ class Product extends Equatable {
   final Vendor? vendor;
   final Category? category;
 
+  double get effectivePrice =>
+      (discountPrice != null && discountPrice! > 0 && discountPrice! < price)
+          ? discountPrice!
+          : price;
+
   bool get inStock =>
       !isDeleted &&
       isAvailable &&
@@ -56,8 +75,15 @@ class Product extends Equatable {
     String? vendorId,
     String? categoryId,
     String? name,
+    String? nameEn,
     String? description,
+    String? ingredients,
+    String? allergens,
+    String? servingSize,
     double? price,
+    double? discountPrice,
+    double? rating,
+    int? totalReviews,
     String? imageUrl,
     List<String>? additionalImages,
     int? availableQuantity,
@@ -77,8 +103,15 @@ class Product extends Equatable {
       vendorId: vendorId ?? this.vendorId,
       categoryId: categoryId ?? this.categoryId,
       name: name ?? this.name,
+      nameEn: nameEn ?? this.nameEn,
       description: description ?? this.description,
+      ingredients: ingredients ?? this.ingredients,
+      allergens: allergens ?? this.allergens,
+      servingSize: servingSize ?? this.servingSize,
       price: price ?? this.price,
+      discountPrice: discountPrice ?? this.discountPrice,
+      rating: rating ?? this.rating,
+      totalReviews: totalReviews ?? this.totalReviews,
       imageUrl: imageUrl ?? this.imageUrl,
       additionalImages: additionalImages ?? this.additionalImages,
       availableQuantity: availableQuantity ?? this.availableQuantity,
@@ -102,8 +135,15 @@ class Product extends Equatable {
         vendorId,
         categoryId,
         name,
+        nameEn,
         description,
+        ingredients,
+        allergens,
+        servingSize,
         price,
+        discountPrice,
+        rating,
+        totalReviews,
         imageUrl,
         additionalImages,
         availableQuantity,
