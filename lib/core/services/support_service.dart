@@ -477,8 +477,7 @@ class SupportService {
         debugPrint('[SupportService] Callable createSupportTicket note: $e');
         if (e is FirebaseFunctionsException &&
             (e.code == 'permission-denied' ||
-                e.code == 'invalid-argument' ||
-                e.code == 'not-found')) {
+                e.code == 'invalid-argument')) {
           return SupportActionResult(ok: false, errorMessage: e.message);
         }
       }
