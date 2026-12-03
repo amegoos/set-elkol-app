@@ -724,7 +724,7 @@ export const adminManageVendor = onCall(async (request) => {
 });
 
 /**
- * Admin-only User Moderation (suspend, unsuspend, role change).
+ * Admin-only User Moderation (suspend, unsuspend, set_role, delete).
  */
 export const adminManageUser = onCall(async (request) => {
   if (
@@ -740,12 +740,128 @@ export const adminManageUser = onCall(async (request) => {
   const data = (request.data ?? {}) as Record<string, unknown>;
   const targetUid = String(data.user_id ?? "").trim();
   const action = String(data.action ?? "").trim();
-  if (!targetUid || !["suspend", "unsuspend", "set_role"].includes(action)) {
+  if (
+    !targetUid ||
+    !["suspend", "unsuspend", "set_role", "delete"].includes(action)
+  ) {
     throw new HttpsError("invalid-argument", "Invalid user_id or action.");
   }
 
   const profileRef = db.ref(`profiles/${targetUid}`);
   const nowIso = new Date().toISOString();
+
+  if (action === "delete") {
+    if (targetUid === request.auth.uid) {
+      throw new HttpsError(
+        "failed-precondition",
+        "You cannot delete your own active admin account."
+      );
+    }
+
+    const existingProfileSnap = await profileRef.get();
+    const existingProfile = (existingProfileSnap.val() ?? {}) as Record<string, unknown>;
+    const targetIsAdmin = await isAdminUser(targetUid, undefined, true);
+    if (
+      targetIsAdmin ||
+      String(existingProfile.role ?? "").toLowerCase() === "admin" ||
+      existingProfile.is_admin === true
+    ) {
+      throw new HttpsError(
+        "permission-denied",
+        "Admin accounts cannot be deleted through user moderation."
+      );
+    }
+
+    let authDeleted = false;
+    try {
+      await admin.auth().deleteUser(targetUid);
+      authDeleted = true;
+    } catch (err: unknown) {
+      const code =
+        typeof err === "object" && err !== null && "code" in err
+          ? String((err as { code?: unknown }).code ?? "")
+          : "";
+      if (code === "auth/user-not-found") {
+        authDeleted = false;
+      } else {
+        throw new HttpsError(
+          "internal",
+          "Failed to delete Firebase Authentication user."
+        );
+      }
+    }
+
+    // Remove personal/transient user nodes while strictly preserving financial orders,
+    // payment_transactions, support_tickets, support_messages, and admin_audit_logs.
+    await Promise.all([
+      profileRef.remove(),
+      db.ref(`addresses/${targetUid}`).remove(),
+      db.ref(`favorites/${targetUid}`).remove(),
+      db.ref(`notifications/${targetUid}`).remove(),
+      db.ref(`vendors_private/${targetUid}`).remove(),
+    ]);
+
+    const vendorRef = db.ref(`vendors/${targetUid}`);
+    const vendorSnap = await vendorRef.get();
+    if (vendorSnap.exists()) {
+      await vendorRef.update({
+        is_active: false,
+        is_verified: false,
+        owner_deleted: true,
+        deleted_at: nowIso,
+        updated_at: nowIso,
+      });
+    }
+
+    // Soft-delete vendor products so they hide from storefront without breaking order snapshots
+    const vendorProductsSnap = await db
+      .ref("products")
+      .orderByChild("vendor_id")
+      .equalTo(targetUid)
+      .get();
+    if (vendorProductsSnap.exists()) {
+      const productUpdates: Record<string, unknown> = {};
+      vendorProductsSnap.forEach((child) => {
+        if (child.key) {
+          productUpdates[`products/${child.key}/is_deleted`] = true;
+          productUpdates[`products/${child.key}/is_available`] = false;
+          productUpdates[`products/${child.key}/updated_at`] = nowIso;
+        }
+        return false;
+      });
+      if (Object.keys(productUpdates).length > 0) {
+        await db.ref().update(productUpdates);
+      }
+    }
+
+    await writeAdminAuditLog({
+      actorUid: request.auth.uid,
+      actorToken: request.auth.token as Record<string, unknown>,
+      action: "user_delete",
+      targetType: "user",
+      targetId: targetUid,
+      summary: `Deleted account ${String(existingProfile.email ?? existingProfile.full_name ?? targetUid)} (auth_deleted=${authDeleted}); preserved orders/payments/support logs`,
+      before: {
+        role: existingProfile.role ?? null,
+        email: existingProfile.email ?? null,
+        had_vendor: vendorSnap.exists(),
+      },
+      after: {
+        deleted: true,
+        auth_deleted: authDeleted,
+        vendor_deactivated: vendorSnap.exists(),
+      },
+      nowIso,
+    });
+
+    return {
+      ok: true,
+      user_id: targetUid,
+      deleted: true,
+      auth_deleted: authDeleted,
+      vendor_deactivated: vendorSnap.exists(),
+    };
+  }
 
   if (action === "suspend" || action === "unsuspend") {
     const suspended = action === "suspend";
@@ -1033,6 +1149,8 @@ export const createSupportTicket = onCall(async (request) => {
   const message = String(data.message ?? "").trim();
   const category = String(data.category ?? "general").trim() || "general";
   const orderIdRaw = String(data.order_id ?? "").trim();
+  const requestedProductId = String(data.product_id ?? "").trim();
+  const requestedProductName = String(data.product_name ?? "").trim();
 
   if (subject.length < 3 || subject.length > 200) {
     throw new HttpsError(
@@ -1057,6 +1175,13 @@ export const createSupportTicket = onCall(async (request) => {
     profile.email ?? data.user_email ?? token.email ?? ""
   ).trim();
 
+  let orderNumber: string | null = null;
+  let productId: string | null = requestedProductId || null;
+  let productName: string | null = requestedProductName || null;
+  let orderItemsSummary: string | null = null;
+  let vendorId: string | null = null;
+  let vendorName: string | null = null;
+
   if (orderIdRaw) {
     const ordSnap = await db.ref(`orders/${orderIdRaw}`).get();
     if (!ordSnap.exists()) {
@@ -1074,6 +1199,58 @@ export const createSupportTicket = onCall(async (request) => {
         "permission-denied",
         "You are not associated with that order."
       );
+    }
+
+    orderNumber = ord.order_number ? String(ord.order_number).trim() : null;
+    vendorId = ord.vendor_id ? String(ord.vendor_id).trim() : null;
+    vendorName = ord.vendor_name ? String(ord.vendor_name).trim() : null;
+    if (!vendorName && vendorId) {
+      const vSnap = await db.ref(`vendors/${vendorId}`).get();
+      if (vSnap.exists()) {
+        vendorName = String(
+          vSnap.child("shop_name").val() ??
+            vSnap.child("business_name").val() ??
+            ""
+        ).trim() || null;
+      }
+    }
+
+    const rawItems = ord.items ?? ord.order_items;
+    const itemList: Record<string, unknown>[] = Array.isArray(rawItems)
+      ? rawItems.filter((it): it is Record<string, unknown> => !!it && typeof it === "object")
+      : rawItems && typeof rawItems === "object"
+        ? Object.values(rawItems as Record<string, unknown>).filter(
+            (it): it is Record<string, unknown> => !!it && typeof it === "object"
+          )
+        : [];
+
+    const itemLabels: string[] = [];
+    const plainNames: string[] = [];
+    for (const it of itemList) {
+      const pName = String(
+        it.product_name ?? it.product_name_snapshot ?? it.name ?? ""
+      ).trim();
+      const pId = String(it.product_id ?? "").trim();
+      const qty = Math.max(1, Number(it.quantity ?? 1) || 1);
+      if (pName) {
+        plainNames.push(pName);
+        itemLabels.push(qty > 1 ? `${qty}x ${pName}` : pName);
+        if (requestedProductId && pId === requestedProductId) {
+          productId = pId;
+          productName = pName;
+        }
+      }
+    }
+
+    if (itemLabels.length > 0) {
+      orderItemsSummary = itemLabels.join("، ");
+    }
+    if (!productName && plainNames.length > 0) {
+      productName =
+        plainNames.length === 1 ? plainNames[0] : itemLabels.join("، ");
+      if (!productId && itemList.length === 1 && itemList[0].product_id) {
+        productId = String(itemList[0].product_id).trim() || null;
+      }
     }
   }
 
@@ -1095,6 +1272,12 @@ export const createSupportTicket = onCall(async (request) => {
     category,
     subject,
     order_id: orderIdRaw || null,
+    order_number: orderNumber,
+    product_id: productId,
+    product_name: productName,
+    order_items_summary: orderItemsSummary,
+    vendor_id: vendorId,
+    vendor_name: vendorName,
     status: "open",
     priority,
     last_message: message,
@@ -1121,6 +1304,10 @@ export const createSupportTicket = onCall(async (request) => {
     sender_role: verifiedRole,
     message,
     is_from_admin: false,
+    order_id: orderIdRaw || null,
+    order_number: orderNumber,
+    product_name: productName,
+    vendor_name: vendorName,
     attachment_url: attachment.url,
     attachment_path: attachment.path,
     client_request_id: clientRequestId,

@@ -25,6 +25,7 @@ import 'package:set_elkol_app/features/customer/presentation/screens/support_scr
 import 'package:set_elkol_app/features/customer/presentation/screens/ticket_conversation_screen.dart';
 
 class _TestSupportService extends Fake implements SupportService {
+  Map<String, dynamic>? lastCreatedTicketPayload;
   final List<SupportOutboxItem> outbox = [];
   final List<AdminAuditLog> auditLogs = [
     AdminAuditLog(
@@ -212,6 +213,12 @@ class _TestSupportService extends Fake implements SupportService {
     SupportCategory category = SupportCategory.general,
     TicketPriority priority = TicketPriority.normal,
     String? orderId,
+    String? orderNumber,
+    String? productId,
+    String? productName,
+    String? orderItemsSummary,
+    String? vendorId,
+    String? vendorName,
     Uint8List? pendingAttachmentBytes,
     String? pendingAttachmentFileName,
     String? attachmentUrl,
@@ -219,6 +226,18 @@ class _TestSupportService extends Fake implements SupportService {
     String? clientRequestId,
     bool queueIfOffline = true,
   }) async {
+    lastCreatedTicketPayload = {
+      'userId': userId,
+      'subject': subject,
+      'initialMessage': initialMessage,
+      'orderId': orderId,
+      'orderNumber': orderNumber,
+      'productId': productId,
+      'productName': productName,
+      'orderItemsSummary': orderItemsSummary,
+      'vendorId': vendorId,
+      'vendorName': vendorName,
+    };
     return SupportActionResult(ok: true, ticket: _tickets.first);
   }
 
@@ -269,12 +288,29 @@ class _TestSupportService extends Fake implements SupportService {
   Future<void> markAllAdminNotificationsRead(List<String> ids) async {}
 
   @override
+  String newClientRequestId() =>
+      'req-test-${DateTime.now().microsecondsSinceEpoch}';
+
+  @override
   Future<List<SupportTicket>> getTickets({
     String? userId,
     bool isAdmin = false,
     int limit = 60,
   }) async =>
       _tickets;
+
+  @override
+  Stream<SupportTicket?> watchTicket(String ticketId) {
+    for (final t in _tickets) {
+      if (t.id == ticketId) return Stream.value(t);
+    }
+    return Stream.value(null);
+  }
+
+  @override
+  Stream<List<SupportMessage>> watchMessages(String ticketId,
+          {int limit = 80}) =>
+      Stream.value(_messages[ticketId] ?? const []);
 
   @override
   Future<bool> updateTicketStatus(String ticketId, TicketStatus status) async {
@@ -285,6 +321,41 @@ class _TestSupportService extends Fake implements SupportService {
 class _FakePromoSvc extends Fake implements PromoService {
   @override
   Future<List<PromoCode>> getAllPromoCodes() async => const [];
+}
+
+class _FakeAdminControlSvc extends Fake implements AdminControlService {
+  final List<({String uid, String? currentAdminUid, String role})> deletedCalls =
+      [];
+
+  @override
+  Future<DeleteUserResult> deleteUserAccount({
+    required String uid,
+    required String? currentAdminUid,
+    required String role,
+  }) async {
+    deletedCalls.add((
+      uid: uid,
+      currentAdminUid: currentAdminUid,
+      role: role,
+    ));
+    if (currentAdminUid != null && uid == currentAdminUid) {
+      return const DeleteUserResult(
+        ok: false,
+        errorMessage: 'لا يمكن حذف حسابك الإداري النشط.',
+      );
+    }
+    if (role.toLowerCase() == 'admin') {
+      return const DeleteUserResult(
+        ok: false,
+        errorMessage: 'لا يمكن حذف حسابات الإدارة.',
+      );
+    }
+    return const DeleteUserResult(
+      ok: true,
+      authDeleted: true,
+      infoMessage: 'تم حذف الحساب وتنظيف بياناته بنجاح ✓',
+    );
+  }
 }
 
 Widget _wrapTest(Widget child, {List<Override> overrides = const []}) {
@@ -437,7 +508,7 @@ void main() {
     });
 
     testWidgets(
-        'Customer SupportScreen shows ticket form, category selector & persisted Admin reply badge',
+        'Customer SupportScreen shows email-style UI, Gmail option & persisted Admin reply badge without ticket jargon',
         (tester) async {
       final svc = _TestSupportService();
       final custProfile = UserProfile(
@@ -462,18 +533,27 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Verifies in-app ticket UI + NO mailto Gmail send button
-      expect(find.text('إرسال إيميل (Gmail)'), findsNothing);
-      // Appears both in category selector chip and in the rendered ticket card
-      expect(find.text('مشكلة في طلب'), findsNWidgets(2));
-      final ticketCard = find.text('TKT-C10001 • استفسار عن موعد التوصيل');
-      await tester.ensureVisible(ticketCard);
+      // Verifies clean email-style UI + official Gmail card + NO ticket priority/category clutter
+      expect(find.text('البريد الإلكتروني الرسمي'), findsOneWidget);
+      expect(find.text('إرسال إيميل (Gmail)'), findsOneWidget);
+      expect(find.text('نسخ'), findsOneWidget);
+      expect(find.text('إرسال الرسالة'), findsOneWidget);
+      expect(find.text('نوع الاستفسار / الشكوى'), findsNothing);
+      expect(find.text('درجة الأولوية'), findsNothing);
+      for (final p in TicketPriority.values) {
+        expect(find.widgetWithText(ChoiceChip, p.label(true)), findsNothing);
+      }
+
+      // Clean message history without TKT-... code prefix
+      expect(find.text('TKT-C10001 • استفسار عن موعد التوصيل'), findsNothing);
+      final msgCard = find.text('استفسار عن موعد التوصيل');
+      await tester.ensureVisible(msgCard);
       await tester.pumpAndSettle();
-      expect(ticketCard, findsOneWidget);
+      expect(msgCard, findsOneWidget);
       expect(find.text('رد جديد من الإدارة (1)'), findsOneWidget);
     });
 
-    testWidgets('TicketConversationScreen displays Admin reply & full history',
+    testWidgets('TicketConversationScreen displays Admin reply & clean history',
         (tester) async {
       final svc = _TestSupportService();
       final custProfile = UserProfile(
@@ -500,7 +580,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('TKT-C10001'), findsOneWidget);
+      // Customer conversation hides internal ticket/SLA jargon
+      expect(find.text('TKT-C10001'), findsNothing);
+      expect(find.text('استفسار عن موعد التوصيل'), findsWidgets);
       expect(find.text('أين الطلب رقم ORD-101؟'), findsOneWidget);
       expect(
           find.text('جاري المتابعة مع المندوب وسيصلك خلال ١٠ دقائق.'),
@@ -652,12 +734,12 @@ void main() {
     });
 
     testWidgets(
-        'OrdersScreen renders Report Issue action and SupportScreen pre-fills order ID & shows Priority/Offline queue',
+        'OrdersScreen shows actual meal names instead of generic count, and SupportScreen pre-fills order & offline queue',
         (tester) async {
       final svc = _TestSupportService();
       final sampleOrder = OrderModel(
         id: 'ORD-777',
-        orderNumber: 'ORD-777',
+        orderNumber: 'SK-777',
         customerId: 'cust-1',
         vendorId: 'vendor-1',
         vendorName: 'مطبخ أم أحمد',
@@ -667,7 +749,14 @@ void main() {
         status: 'completed',
         paymentMethod: 'cash',
         paymentStatus: 'paid',
-        items: const [],
+        items: const [
+          {
+            'product_id': 'meal-chicken-1',
+            'product_name': 'فرخة مشوية',
+            'quantity': 1,
+            'unit_price': 180,
+          },
+        ],
         createdAt: DateTime(2026, 12, 1, 12, 0),
       );
 
@@ -675,12 +764,15 @@ void main() {
         _wrapTest(
           const OrdersScreen(),
           overrides: [
-            customerOrdersProvider.overrideWith((ref) => Stream.value([sampleOrder])),
+            customerOrdersProvider
+                .overrideWith((ref) => Stream.value([sampleOrder])),
           ],
         ),
       );
       await tester.pumpAndSettle();
       expect(find.text('شكوى / دعم'), findsOneWidget);
+      expect(find.text('فرخة مشوية'), findsOneWidget);
+      expect(find.text('1 وجبة'), findsNothing);
 
       final outboxItem = SupportOutboxItem(
         localId: 'loc-1',
@@ -710,7 +802,12 @@ void main() {
           overrides: [
             currentProfileProvider.overrideWith((ref) => custProfile),
             supportServiceProvider.overrideWithValue(svc),
-            mySupportTicketsProvider.overrideWith((ref) => Stream.value(svc._tickets)),
+            customerOrdersProvider
+                .overrideWith((ref) => Stream.value([sampleOrder])),
+            orderDetailProvider('ORD-777')
+                .overrideWith((ref) => Stream.value(sampleOrder)),
+            mySupportTicketsProvider
+                .overrideWith((ref) => Stream.value(svc._tickets)),
             mySupportOutboxProvider.overrideWith((ref) => [outboxItem]),
             firebaseOnlineProvider.overrideWith((ref) => Stream.value(false)),
           ],
@@ -718,10 +815,12 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Pre-filled order ID and priority chips + offline retry queue visible
-      expect(find.text('#ORD-777'), findsWidgets);
+      // Pre-filled order & meal visible + NO priority chips + offline retry queue visible
+      expect(find.textContaining('#SK-777 • فرخة مشوية'), findsWidgets);
+      expect(find.text('المنتج / الوجبة: فرخة مشوية'), findsOneWidget);
+      expect(find.text('المطبخ: مطبخ أم أحمد'), findsOneWidget);
       for (final p in TicketPriority.values) {
-        expect(find.widgetWithText(ChoiceChip, p.label(true)), findsOneWidget);
+        expect(find.widgetWithText(ChoiceChip, p.label(true)), findsNothing);
       }
       expect(find.textContaining('عناصر بانتظار إعادة الإرسال'), findsOneWidget);
       expect(find.text('شكوى محفوظة أوفلاين'), findsOneWidget);
@@ -815,6 +914,380 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('ticket_assign'), findsOneWidget);
+    });
+
+    testWidgets(
+        'Admin Inbox & Conversation resolve actual Meal/Order/Vendor even for legacy incomplete tickets',
+        (tester) async {
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final svc = _TestSupportService();
+      final legacyTicket = SupportTicket(
+        id: 'tkt-legacy-1',
+        ticketNumber: 'TKT-L100',
+        userId: 'cust-1',
+        userRole: 'customer',
+        userName: 'عميلة ست الكل',
+        userEmail: 'cust@example.com',
+        category: SupportCategory.orderIssue,
+        subject: 'الطلب فيه مشكلة',
+        orderId: 'ORD-LEGACY',
+        vendorId: 'vendor-1',
+        status: TicketStatus.open,
+        priority: TicketPriority.normal,
+        lastMessage: 'الفرخة وصلت باردة ومش مستوية',
+        lastSenderIsAdmin: false,
+        unreadByAdmin: 1,
+        unreadByUser: 0,
+        createdAt: DateTime(2026, 12, 2, 11, 0),
+        updatedAt: DateTime(2026, 12, 2, 11, 0),
+      );
+      svc._tickets.insert(0, legacyTicket);
+      svc._messages['tkt-legacy-1'] = [
+        SupportMessage(
+          id: 'm-leg-1',
+          ticketId: 'tkt-legacy-1',
+          senderId: 'cust-1',
+          senderName: 'عميلة ست الكل',
+          senderRole: 'customer',
+          message: 'الفرخة وصلت باردة ومش مستوية',
+          isFromAdmin: false,
+          createdAt: DateTime(2026, 12, 2, 11, 0),
+        ),
+      ];
+
+      final legacyOrder = OrderModel(
+        id: 'ORD-LEGACY',
+        orderNumber: 'SK-8899',
+        customerId: 'cust-1',
+        vendorId: 'vendor-1',
+        vendorName: 'مطبخ أم أحمد',
+        subtotal: 220,
+        deliveryFee: 20,
+        totalAmount: 240,
+        status: 'delivered',
+        paymentMethod: 'cash',
+        paymentStatus: 'paid',
+        items: const [
+          {
+            'product_id': 'prod-chicken',
+            'product_name': 'فرخة مشوية',
+            'quantity': 1,
+            'unit_price': 220,
+          },
+        ],
+        createdAt: DateTime(2026, 12, 2, 10, 0),
+      );
+
+      final demo = DemoDataService.instance;
+      final adminProfile = UserProfile(
+        id: 'admin-1',
+        name: 'إدارة ست الكل',
+        email: 'setelkol.support@gmail.com',
+        role: UserRole.admin,
+        createdAt: DateTime(2026),
+        updatedAt: DateTime(2026),
+      );
+
+      await tester.pumpWidget(
+        _wrapTest(
+          const AdminDashboardScreen(),
+          overrides: [
+            currentProfileProvider.overrideWith((ref) => adminProfile),
+            appSettingsProvider.overrideWith(
+                (ref) => Stream.value(AppSettingsService.defaultSettings)),
+            adminUsersProvider.overrideWith((ref) => Stream.value(const [])),
+            adminVendorsProvider
+                .overrideWith((ref) => Stream.value(demo.vendors)),
+            adminProductsProvider
+                .overrideWith((ref) => Stream.value(demo.rawProducts)),
+            adminCategoriesProvider
+                .overrideWith((ref) => Stream.value(demo.categories)),
+            adminOrdersProvider
+                .overrideWith((ref) => Stream.value([legacyOrder])),
+            promoServiceProvider.overrideWithValue(_FakePromoSvc()),
+            adminPromosProvider.overrideWith((ref) async => const []),
+            adminBannersProvider.overrideWith((ref) => Stream.value(const [])),
+            supportServiceProvider.overrideWithValue(svc),
+            adminTicketsProvider
+                .overrideWith((ref) => Stream.value(svc._tickets)),
+            adminNotificationsProvider
+                .overrideWith((ref) => Stream.value(svc.adminNotifs)),
+            adminAuditLogsProvider
+                .overrideWith((ref) => Stream.value(svc.auditLogs)),
+            authorizedAdminsProvider
+                .overrideWith((ref) => svc.fetchAuthorizedAdmins()),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final inboxTab = find.text('صندوق الدعم');
+      await tester.ensureVisible(inboxTab);
+      await tester.pumpAndSettle();
+      await tester.tap(inboxTab);
+      await tester.pumpAndSettle();
+
+      final verticalInboxScroll = find.descendant(
+        of: find.byType(ListView),
+        matching: find.byType(Scrollable),
+      ).first;
+      await tester.scrollUntilVisible(
+        find.text('المنتج / الوجبة: فرخة مشوية'),
+        200,
+        scrollable: verticalInboxScroll,
+      );
+      expect(find.text('المنتج / الوجبة: فرخة مشوية'), findsOneWidget);
+      expect(
+        find.text('الطلب: #SK-8899 • المطبخ: مطبخ أم أحمد'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('المشكلة: الفرخة وصلت باردة ومش مستوية'),
+        findsOneWidget,
+      );
+
+      // Admin opens conversation: resolved product & order show both in header & complaint bubble
+      await tester.pumpWidget(
+        _wrapTest(
+          const TicketConversationScreen(
+            ticketId: 'tkt-legacy-1',
+            isAdminView: true,
+          ),
+          overrides: [
+            currentProfileProvider.overrideWith((ref) => adminProfile),
+            supportServiceProvider.overrideWithValue(svc),
+            adminOrdersProvider
+                .overrideWith((ref) => Stream.value([legacyOrder])),
+            adminVendorsProvider
+                .overrideWith((ref) => Stream.value(demo.vendors)),
+            orderDetailProvider('ORD-LEGACY')
+                .overrideWith((ref) => Stream.value(legacyOrder)),
+            ticketDetailStreamProvider('tkt-legacy-1')
+                .overrideWith((ref) => Stream.value(legacyTicket)),
+            ticketMessagesStreamProvider('tkt-legacy-1').overrideWith(
+                (ref) => Stream.value(svc._messages['tkt-legacy-1']!)),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('المنتج / الوجبة: فرخة مشوية'), findsOneWidget);
+      expect(find.text('المنتج: فرخة مشوية • #SK-8899'), findsOneWidget);
+      expect(find.text('الفرخة وصلت باردة ومش مستوية'), findsOneWidget);
+    });
+
+    testWidgets(
+        'Admin Users tab protects own/admin accounts and deletes Customer/Vendor after confirmation',
+        (tester) async {
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final svc = _TestSupportService();
+      final fakeAdminCtrl = _FakeAdminControlSvc();
+      final demo = DemoDataService.instance;
+      final adminProfile = UserProfile(
+        id: 'admin-1',
+        name: 'إدارة ست الكل',
+        email: 'setelkol.support@gmail.com',
+        role: UserRole.admin,
+        createdAt: DateTime(2026),
+        updatedAt: DateTime(2026),
+      );
+
+      final usersList = <Map<String, dynamic>>[
+        {
+          'id': 'admin-1',
+          'full_name': 'إدارة ست الكل',
+          'email': 'setelkol.support@gmail.com',
+          'role': 'admin',
+        },
+        {
+          'id': 'cust-del-1',
+          'full_name': 'منى عميلة',
+          'email': 'mona@example.com',
+          'role': 'customer',
+        },
+        {
+          'id': 'vend-del-1',
+          'full_name': 'مطبخ سلوى',
+          'email': 'salwa@example.com',
+          'role': 'vendor',
+        },
+      ];
+
+      await tester.pumpWidget(
+        _wrapTest(
+          const AdminDashboardScreen(),
+          overrides: [
+            currentProfileProvider.overrideWith((ref) => adminProfile),
+            adminControlServiceProvider.overrideWithValue(fakeAdminCtrl),
+            appSettingsProvider.overrideWith(
+                (ref) => Stream.value(AppSettingsService.defaultSettings)),
+            adminUsersProvider
+                .overrideWith((ref) => Stream.value(usersList)),
+            adminVendorsProvider
+                .overrideWith((ref) => Stream.value(demo.vendors)),
+            adminProductsProvider
+                .overrideWith((ref) => Stream.value(demo.rawProducts)),
+            adminCategoriesProvider
+                .overrideWith((ref) => Stream.value(demo.categories)),
+            adminOrdersProvider
+                .overrideWith((ref) => Stream.value(const [])),
+            promoServiceProvider.overrideWithValue(_FakePromoSvc()),
+            adminPromosProvider.overrideWith((ref) async => const []),
+            adminBannersProvider.overrideWith((ref) => Stream.value(const [])),
+            supportServiceProvider.overrideWithValue(svc),
+            adminTicketsProvider
+                .overrideWith((ref) => Stream.value(const [])),
+            adminNotificationsProvider
+                .overrideWith((ref) => Stream.value(const [])),
+            adminAuditLogsProvider
+                .overrideWith((ref) => Stream.value(const [])),
+            authorizedAdminsProvider
+                .overrideWith((ref) => svc.fetchAuthorizedAdmins()),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final usersTab = find.text('العملاء والمستخدمون');
+      await tester.ensureVisible(usersTab);
+      await tester.pumpAndSettle();
+      await tester.tap(usersTab);
+      await tester.pumpAndSettle();
+
+      // Own admin account has "حسابك" badge and NO delete button
+      expect(find.text('حسابك'), findsOneWidget);
+      expect(find.byKey(const ValueKey('delete_user_admin-1')), findsNothing);
+
+      // Customer & vendor accounts have delete buttons
+      final custDeleteBtn =
+          find.byKey(const ValueKey('delete_user_cust-del-1'));
+      expect(custDeleteBtn, findsOneWidget);
+      expect(
+          find.byKey(const ValueKey('delete_user_vend-del-1')), findsOneWidget);
+
+      await tester.tap(custDeleteBtn);
+      await tester.pumpAndSettle();
+
+      // Confirmation dialog shown
+      expect(find.text('تأكيد حذف الحساب'), findsOneWidget);
+      await tester.tap(find.text('حذف الحساب'));
+      await tester.pumpAndSettle();
+
+      expect(fakeAdminCtrl.deletedCalls.length, 1);
+      expect(fakeAdminCtrl.deletedCalls.first.uid, 'cust-del-1');
+      expect(fakeAdminCtrl.deletedCalls.first.currentAdminUid, 'admin-1');
+      expect(fakeAdminCtrl.deletedCalls.first.role, 'customer');
+
+      // Removed immediately from list + confirmation SnackBar displayed
+      expect(find.text('منى عميلة'), findsNothing);
+      expect(find.text('مطبخ سلوى'), findsOneWidget);
+      expect(
+          find.text('تم حذف الحساب وتنظيف بياناته بنجاح ✓'), findsOneWidget);
+    });
+
+    testWidgets(
+        'Customer can select a specific meal from a multi-item order and send its exact product/order/vendor details',
+        (tester) async {
+      final svc = _TestSupportService();
+      final multiOrder = OrderModel(
+        id: 'ORD-MULTI-900',
+        orderNumber: 'SK-900',
+        customerId: 'cust-1',
+        vendorId: 'vendor-1',
+        vendorName: 'مطبخ أم أحمد',
+        subtotal: 320,
+        deliveryFee: 20,
+        totalAmount: 340,
+        status: 'delivered',
+        paymentMethod: 'cash',
+        paymentStatus: 'paid',
+        items: const [
+          {
+            'product_id': 'meal-1',
+            'product_name': 'فرخة مشوية',
+            'quantity': 1,
+            'unit_price': 180,
+          },
+          {
+            'product_id': 'meal-2',
+            'product_name': 'طاجن بامية باللحمة',
+            'quantity': 1,
+            'unit_price': 140,
+          },
+        ],
+        createdAt: DateTime(2026, 12, 2, 13, 0),
+      );
+      final custProfile = UserProfile(
+        id: 'cust-1',
+        name: 'سارة محمود',
+        email: 'sara@example.com',
+        role: UserRole.customer,
+        createdAt: DateTime(2026),
+        updatedAt: DateTime(2026),
+      );
+
+      await tester.pumpWidget(
+        _wrapTest(
+          const SupportScreen(initialOrderId: 'ORD-MULTI-900'),
+          overrides: [
+            currentProfileProvider.overrideWith((ref) => custProfile),
+            supportServiceProvider.overrideWithValue(svc),
+            customerOrdersProvider
+                .overrideWith((ref) => Stream.value([multiOrder])),
+            orderDetailProvider('ORD-MULTI-900')
+                .overrideWith((ref) => Stream.value(multiOrder)),
+            mySupportTicketsProvider
+                .overrideWith((ref) => Stream.value(const [])),
+            mySupportOutboxProvider.overrideWith((ref) => const []),
+            firebaseOnlineProvider.overrideWith((ref) => Stream.value(true)),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Multi-item chips appear so customer can pick the specific meal with the issue
+      final mealChip = find.widgetWithText(FilterChip, 'طاجن بامية باللحمة');
+      await tester.ensureVisible(mealChip);
+      await tester.pumpAndSettle();
+      await tester.tap(mealChip);
+      await tester.pumpAndSettle();
+
+      final subjectField = find.widgetWithText(TextField, 'الموضوع *');
+      final msgField = find.widgetWithText(TextField, 'نص الرسالة *');
+      await tester.ensureVisible(subjectField);
+      await tester.enterText(subjectField, 'مشكلة في الطاجن');
+      await tester.ensureVisible(msgField);
+      await tester.enterText(msgField, 'طاجن البامية وصل ناقص');
+      await tester.pumpAndSettle();
+
+      final sendBtn = find.text('إرسال الرسالة');
+      await tester.ensureVisible(sendBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(sendBtn);
+      await tester.pumpAndSettle();
+
+      expect(svc.lastCreatedTicketPayload, isNotNull);
+      expect(svc.lastCreatedTicketPayload!['orderId'], 'ORD-MULTI-900');
+      expect(svc.lastCreatedTicketPayload!['orderNumber'], 'SK-900');
+      expect(svc.lastCreatedTicketPayload!['productId'], 'meal-2');
+      expect(
+        svc.lastCreatedTicketPayload!['productName'],
+        'طاجن بامية باللحمة',
+      );
+      expect(svc.lastCreatedTicketPayload!['vendorId'], 'vendor-1');
+      expect(svc.lastCreatedTicketPayload!['vendorName'], 'مطبخ أم أحمد');
     });
   });
 }

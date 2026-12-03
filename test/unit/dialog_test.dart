@@ -21,11 +21,13 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('مركز المساعدة والدعم الفني'), findsOneWidget);
-    expect(find.text('setelkol.support@gmail.com'), findsOneWidget);
+    expect(find.text('setelkol.support@gmail.com'), findsWidgets);
+    expect(find.text('إرسال إيميل (Gmail)'), findsOneWidget);
+    expect(find.text('نسخ'), findsOneWidget);
     expect(find.text('01067322605'), findsWidgets);
     expect(find.text('شات واتساب'), findsOneWidget);
     expect(find.text('اتصل الآن'), findsOneWidget);
-    expect(find.text('إرسال الاستفسار'), findsOneWidget);
+    expect(find.text('إرسال الرسالة'), findsOneWidget);
     expect(find.text('الأسئلة الشائعة 💡'), findsOneWidget);
   });
 }

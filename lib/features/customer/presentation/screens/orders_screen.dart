@@ -8,6 +8,7 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_radius.dart';
 import '../../../../core/theme/app_typography.dart';
 import '../../../../core/widgets/app_loading.dart';
+import '../../../../core/domain/entities/support_ticket.dart';
 import '../providers/customer_providers.dart';
 
 class OrdersScreen extends ConsumerWidget {
@@ -151,15 +152,34 @@ class _OrderCard extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 8),
-            if (itemCount > 0)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 6),
-                child: Text(
-                  context.tr('$itemCount وجبة', '$itemCount item(s)'),
-                  style: AppTypography.bodySmall
-                      .copyWith(color: context.textSecondary),
-                ),
-              ),
+            Builder(
+              builder: (context) {
+                final itemsLabel = SupportTicket.formatOrderItemsLabel(order);
+                if (itemsLabel != null && itemsLabel.isNotEmpty) {
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Text(
+                      itemsLabel,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTypography.bodySmall
+                          .copyWith(color: context.textSecondary),
+                    ),
+                  );
+                }
+                if (itemCount > 0) {
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Text(
+                      context.tr('$itemCount وجبة', '$itemCount item(s)'),
+                      style: AppTypography.bodySmall
+                          .copyWith(color: context.textSecondary),
+                    ),
+                  );
+                }
+                return const SizedBox.shrink();
+              },
+            ),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [

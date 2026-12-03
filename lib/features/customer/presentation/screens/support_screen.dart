@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../../../core/domain/entities/order_model.dart';
 import '../../../../core/domain/entities/support_ticket.dart';
 import '../../../../core/domain/entities/user_profile.dart';
 import '../../../../core/extensions/build_context_ext.dart';
@@ -36,13 +37,15 @@ class SupportScreen extends ConsumerStatefulWidget {
 }
 
 class _SupportScreenState extends ConsumerState<SupportScreen> {
+  static const String _supportEmail = 'setelkol.support@gmail.com';
+
   final _subjectController = TextEditingController();
   final _messageController = TextEditingController();
   final _ticketSearchController = TextEditingController();
 
-  late SupportCategory _category;
-  TicketPriority _priority = TicketPriority.normal;
   String? _selectedOrderId;
+  String? _selectedProductId;
+  String? _selectedProductName;
   String? _pendingClientRequestId;
   Uint8List? _attachmentBytes;
   String? _attachmentFileName;
@@ -52,7 +55,6 @@ class _SupportScreenState extends ConsumerState<SupportScreen> {
   @override
   void initState() {
     super.initState();
-    _category = widget.initialCategory ?? SupportCategory.orderIssue;
     if (widget.initialOrderId != null &&
         widget.initialOrderId!.trim().isNotEmpty) {
       _selectedOrderId = widget.initialOrderId!.trim();
@@ -89,6 +91,9 @@ class _SupportScreenState extends ConsumerState<SupportScreen> {
     if (urlString.startsWith('tel:')) {
       Clipboard.setData(const ClipboardData(text: '01067322605'));
       context.showSnack('تم نسخ رقم الهاتف 01067322605 للحافظة ✓');
+    } else if (urlString.startsWith('mailto:')) {
+      Clipboard.setData(const ClipboardData(text: _supportEmail));
+      context.showSnack('تم نسخ البريد الإلكتروني $_supportEmail للحافظة ✓');
     } else {
       Clipboard.setData(ClipboardData(text: urlString));
       context.showSnack('تم نسخ الرابط للحافظة ✓');
@@ -130,15 +135,67 @@ class _SupportScreenState extends ConsumerState<SupportScreen> {
     }
   }
 
-  Future<void> _sendTicket() async {
+  void _openSupportGmail({OrderModel? selectedOrder}) {
+    final subjectInput = _subjectController.text.trim();
+    final messageInput = _messageController.text.trim();
+    final itemsLabel = SupportTicket.formatOrderItemsLabel(selectedOrder);
+    final chosenProduct =
+        (_selectedProductName ?? '').trim().isNotEmpty
+            ? _selectedProductName!.trim()
+            : itemsLabel;
+    final orderRef = selectedOrder != null
+        ? '#${selectedOrder.orderNumber ?? selectedOrder.id}'
+        : (_selectedOrderId != null ? '#$_selectedOrderId' : null);
+
+    final emailSubject = subjectInput.isNotEmpty
+        ? subjectInput
+        : (chosenProduct != null && orderRef != null
+            ? 'استفسار بخصوص $chosenProduct ($orderRef)'
+            : 'رسالة دعم فني — ست الكل');
+
+    final bodyLines = <String>[
+      if (orderRef != null) 'رقم الطلب: $orderRef',
+      if (chosenProduct != null && chosenProduct.isNotEmpty)
+        'المنتج / الوجبة: $chosenProduct',
+      if ((selectedOrder?.vendorName ?? '').trim().isNotEmpty)
+        'المطبخ: ${selectedOrder!.vendorName!.trim()}',
+      if (messageInput.isNotEmpty) ...[
+        '',
+        messageInput,
+      ],
+    ];
+
+    final uri = Uri(
+      scheme: 'mailto',
+      path: _supportEmail,
+      queryParameters: {
+        'subject': emailSubject,
+        if (bodyLines.isNotEmpty) 'body': bodyLines.join('\n'),
+      },
+    );
+    _launchUrlSafe(uri.toString());
+  }
+
+  void _copySupportEmail() {
+    Clipboard.setData(const ClipboardData(text: _supportEmail));
+    if (!mounted) return;
+    context.showSnack(
+      context.tr(
+        'تم نسخ البريد الإلكتروني $_supportEmail ✓',
+        'Copied $_supportEmail ✓',
+      ),
+    );
+  }
+
+  Future<void> _sendTicket({OrderModel? selectedOrder}) async {
     if (_isSending) return;
     final subject = _subjectController.text.trim();
     final text = _messageController.text.trim();
     if (subject.length < 3) {
       context.showSnack(
         context.tr(
-          'يرجى كتابة عنوان واضح للمشكلة أو الاستفسار (٣ أحرف على الأقل)',
-          'Please enter a ticket subject (at least 3 chars)',
+          'يرجى كتابة موضوع واضح للرسالة (٣ أحرف على الأقل)',
+          'Please enter a message subject (at least 3 chars)',
         ),
         isError: true,
       );
@@ -168,8 +225,8 @@ class _SupportScreenState extends ConsumerState<SupportScreen> {
         setState(() => _isSending = false);
         context.showSnack(
           context.tr(
-            'يرجى تسجيل الدخول لإرسال تذكرة دعم ومتابعة الردود',
-            'Please sign in to submit a support ticket',
+            'يرجى تسجيل الدخول لإرسال رسالة ومتابعة الردود',
+            'Please sign in to send a support message',
           ),
           isError: true,
         );
@@ -184,15 +241,39 @@ class _SupportScreenState extends ConsumerState<SupportScreen> {
       final userName = profile?.name ?? fbUser?.displayName ?? 'مستخدم ست الكل';
       final userEmail = profile?.email ?? fbUser?.email;
 
+      final itemsSummary = SupportTicket.formatOrderItemsLabel(selectedOrder);
+      final extractedItems = SupportTicket.extractOrderItems(selectedOrder);
+      final singleProduct =
+          extractedItems.length == 1 ? extractedItems.first : null;
+      final resolvedProductName =
+          (_selectedProductName ?? '').trim().isNotEmpty
+              ? _selectedProductName!.trim()
+              : (singleProduct?.productName ?? itemsSummary);
+      final resolvedProductId =
+          (_selectedProductId ?? '').trim().isNotEmpty
+              ? _selectedProductId!.trim()
+              : singleProduct?.productId;
+
+      final effectiveCategory = widget.initialCategory ??
+          (_selectedOrderId != null
+              ? SupportCategory.orderIssue
+              : SupportCategory.general);
+
       final res = await svc.createTicketWithResult(
         userId: uid,
         userRole: roleStr,
         userName: userName,
         userEmail: userEmail,
-        category: _category,
-        priority: _priority,
+        category: effectiveCategory,
+        priority: TicketPriority.normal,
         subject: subject,
         orderId: _selectedOrderId,
+        orderNumber: selectedOrder?.orderNumber,
+        productId: resolvedProductId,
+        productName: resolvedProductName,
+        orderItemsSummary: itemsSummary,
+        vendorId: selectedOrder?.vendorId,
+        vendorName: selectedOrder?.vendorName,
         initialMessage: text,
         pendingAttachmentBytes: _attachmentBytes,
         pendingAttachmentFileName: _attachmentFileName,
@@ -208,15 +289,16 @@ class _SupportScreenState extends ConsumerState<SupportScreen> {
         _messageController.clear();
         setState(() {
           _selectedOrderId = null;
+          _selectedProductId = null;
+          _selectedProductName = null;
           _attachmentBytes = null;
           _attachmentFileName = null;
           _pendingClientRequestId = null;
-          _priority = TicketPriority.normal;
         });
         context.showSnack(
           context.tr(
-            'تم حفظ التذكرة (${res.ticket!.displayCode}) وإرسالها لصندوق الدعم ✓',
-            'Ticket ${res.ticket!.displayCode} saved & sent to Support Inbox ✓',
+            'تم إرسال رسالتك إلى فريق الدعم بنجاح ✓',
+            'Your message has been sent to Support ✓',
           ),
         );
         Navigator.of(context).push(
@@ -229,6 +311,8 @@ class _SupportScreenState extends ConsumerState<SupportScreen> {
         _messageController.clear();
         setState(() {
           _selectedOrderId = null;
+          _selectedProductId = null;
+          _selectedProductName = null;
           _attachmentBytes = null;
           _attachmentFileName = null;
           _pendingClientRequestId = null;
@@ -236,15 +320,15 @@ class _SupportScreenState extends ConsumerState<SupportScreen> {
         ref.read(supportOutboxRefreshProvider.notifier).state++;
         context.showSnack(
           context.tr(
-            'تم حفظ التذكرة محلياً لعدم توفر اتصال. يمكنك إعادة المحاولة فور عودة الإنترنت.',
+            'تم حفظ الرسالة محلياً لعدم توفر اتصال. يمكنك إعادة المحاولة فور عودة الإنترنت.',
             'Saved offline in retry queue. Retry anytime when back online.',
           ),
         );
       } else {
         context.showSnack(
           context.tr(
-            'تعذر حفظ التذكرة (${res.errorMessage ?? 'خطأ غير متوقع'})، اضغط إرسال لإعادة المحاولة بأمان',
-            'Failed to save ticket. Tap Send to safely retry.',
+            'تعذر إرسال الرسالة (${res.errorMessage ?? 'خطأ غير متوقع'})، اضغط إرسال لإعادة المحاولة بأمان',
+            'Failed to send message. Tap Send to safely retry.',
           ),
           isError: true,
         );
@@ -253,7 +337,7 @@ class _SupportScreenState extends ConsumerState<SupportScreen> {
       if (mounted) {
         setState(() => _isSending = false);
         context.showSnack(
-          context.tr('تعذر إرسال التذكرة حالياً', 'Failed to send ticket'),
+          context.tr('تعذر إرسال الرسالة حالياً', 'Failed to send message'),
           isError: true,
         );
       }
@@ -286,19 +370,6 @@ class _SupportScreenState extends ConsumerState<SupportScreen> {
     }
   }
 
-  Color _priorityColor(TicketPriority p) {
-    switch (p) {
-      case TicketPriority.low:
-        return Colors.blueGrey;
-      case TicketPriority.normal:
-        return Colors.teal;
-      case TicketPriority.high:
-        return AppColors.warning;
-      case TicketPriority.critical:
-        return AppColors.error;
-    }
-  }
-
   String _formatShortDate(DateTime dt) {
     final d = dt.toLocal();
     return '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')} • ${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
@@ -313,31 +384,65 @@ class _SupportScreenState extends ConsumerState<SupportScreen> {
     final isOnline = ref.watch(firebaseOnlineProvider).asData?.value ?? true;
     final outboxItems = ref.watch(mySupportOutboxProvider);
     final currentLimit = ref.watch(myTicketsLimitProvider);
-    final hasFirebase = Firebase.apps.isNotEmpty;
 
-    final orderOptions = <({String id, String label})>[];
-    if (profile != null && hasFirebase) {
+    final loadedOrders = <OrderModel>[];
+    if (profile != null) {
       if (profile.role == UserRole.vendor) {
         final vOrders =
             ref.watch(vendorOrdersListProvider).asData?.value ?? const [];
-        for (final o in vOrders.take(15)) {
-          orderOptions.add((
-            id: o.id,
-            label:
-                '#${o.orderNumber ?? o.id} (${o.totalAmount.toStringAsFixed(0)} ${context.tr('ج.م', 'EGP')})',
-          ));
+        for (final vo in vOrders) {
+          loadedOrders.add(
+            OrderModel(
+              id: vo.id,
+              orderNumber: vo.orderNumber,
+              status: vo.status,
+              totalAmount: vo.totalAmount,
+              paymentMethod: vo.paymentMethod,
+              createdAt: vo.createdAt,
+              vendorId: vo.vendorId ?? profile.id,
+              vendorName: profile.name,
+              customerName: vo.customerName,
+              items: vo.items,
+            ),
+          );
         }
       } else {
-        final cOrders =
-            ref.watch(customerOrdersProvider).asData?.value ?? const [];
-        for (final o in cOrders.take(15)) {
-          orderOptions.add((
-            id: o.id,
-            label:
-                '#${o.orderNumber ?? o.id} (${o.totalAmount.toStringAsFixed(0)} ${context.tr('ج.م', 'EGP')})',
-          ));
-        }
+        loadedOrders.addAll(
+          ref.watch(customerOrdersProvider).asData?.value ??
+              const <OrderModel>[],
+        );
       }
+    }
+    final orderById = <String, OrderModel>{
+      for (final o in loadedOrders) o.id: o,
+    };
+    if (_selectedOrderId != null && !orderById.containsKey(_selectedOrderId)) {
+      final fetched =
+          ref.watch(orderDetailProvider(_selectedOrderId!)).asData?.value;
+      if (fetched != null) {
+        orderById[fetched.id] = fetched;
+        loadedOrders.insert(0, fetched);
+      }
+    }
+    final selectedOrder =
+        _selectedOrderId != null ? orderById[_selectedOrderId!] : null;
+    final selectedOrderItems = SupportTicket.extractOrderItems(selectedOrder);
+
+    final orderOptions = <({String id, String label})>[];
+    for (final o in loadedOrders.take(15)) {
+      final itemsLabel = SupportTicket.formatOrderItemsLabel(o);
+      final vendorText = (o.vendorName ?? '').trim();
+      final parts = <String>[
+        '#${o.orderNumber ?? o.id}',
+        if (itemsLabel != null && itemsLabel.isNotEmpty) itemsLabel,
+        if (vendorText.isNotEmpty) vendorText,
+        if (itemsLabel == null || itemsLabel.isEmpty)
+          '${o.totalAmount.toStringAsFixed(0)} ${context.tr('ج.م', 'EGP')}',
+      ];
+      orderOptions.add((
+        id: o.id,
+        label: parts.join(' • '),
+      ));
     }
     if (_selectedOrderId != null &&
         !orderOptions.any((o) => o.id == _selectedOrderId)) {
@@ -382,8 +487,8 @@ class _SupportScreenState extends ConsumerState<SupportScreen> {
                     Expanded(
                       child: Text(
                         context.tr(
-                          'أنتِ غير متصلة بالإنترنت — سيتم حفظ الرسائل والتذاكر بأمان لإعادة المحاولة.',
-                          'Offline mode — tickets and replies are queued safely for retry.',
+                          'أنتِ غير متصلة بالإنترنت — سيتم حفظ رسائلك بأمان لإعادة المحاولة عند عودة الاتصال.',
+                          'Offline mode — messages are queued safely for retry.',
                         ),
                         style: AppTypography.bodySmall
                             .copyWith(color: context.textPrimary),
@@ -445,8 +550,8 @@ class _SupportScreenState extends ConsumerState<SupportScreen> {
                         const SizedBox(height: 4),
                         Text(
                           context.tr(
-                            'تواصلي مع إدارة ست الكل مباشرة داخل التطبيق وتابعي حالة تذاكرك والردود لحظة بلحظة 🍲',
-                            'Contact Set El Kol Admin directly in-app and track live ticket replies 🍲',
+                            'تواصلي معنا عبر البريد الإلكتروني أو أرسلي رسالة مباشرة لفريق الدعم ومتابعة الردود بسهولة 🍲',
+                            'Contact Set El Kol Support via email or direct message and follow replies easily 🍲',
                           ),
                           style: TextStyle(
                             color: Colors.white.withValues(alpha: 0.9),
@@ -456,6 +561,105 @@ class _SupportScreenState extends ConsumerState<SupportScreen> {
                         ),
                       ],
                     ),
+                  ),
+                ],
+              ),
+            ),
+
+            const SizedBox(height: 16),
+
+            // ── Official Email (Gmail) Card ─────────────────────────────────
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: context.cardBg,
+                borderRadius: AppRadius.card,
+                border: Border.all(
+                    color: AppColors.primary.withValues(alpha: 0.25)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.mark_email_read_outlined,
+                          color: AppColors.primary, size: 22),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          context.tr(
+                            'البريد الإلكتروني الرسمي',
+                            'Official Support Email',
+                          ),
+                          style: AppTypography.titleSmall.copyWith(
+                            color: context.textPrimary,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    _supportEmail,
+                    style: AppTypography.bodyMedium.copyWith(
+                      color: AppColors.primary,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    context.tr(
+                      'يمكنك إرسال رسالة مباشرة عبر Gmail أو نسخ عنوان البريد الإلكتروني.',
+                      'Send an email directly via Gmail or copy our support address.',
+                    ),
+                    style: AppTypography.bodySmall
+                        .copyWith(color: context.textSecondary),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          onPressed: () =>
+                              _openSupportGmail(selectedOrder: selectedOrder),
+                          icon: const Icon(Icons.mail_outline_rounded, size: 18),
+                          label: Text(
+                            context.tr(
+                              'إرسال إيميل (Gmail)',
+                              'Send Email (Gmail)',
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppColors.primary,
+                            foregroundColor: Colors.white,
+                            minimumSize: const Size(0, 44),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 10),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      OutlinedButton.icon(
+                        onPressed: _copySupportEmail,
+                        icon: const Icon(Icons.copy_rounded, size: 16),
+                        label: Text(context.tr('نسخ', 'Copy')),
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(0, 44),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 10),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -547,8 +751,8 @@ class _SupportScreenState extends ConsumerState<SupportScreen> {
                       Expanded(
                         child: Text(
                           context.tr(
-                            'إرسال تذكرة أو شكوى للإدارة',
-                            'Submit Ticket to Admin Support Inbox',
+                            'إرسال رسالة جديدة للدعم',
+                            'Send Support Message',
                           ),
                           style: TextStyle(
                             fontSize: 15,
@@ -558,6 +762,23 @@ class _SupportScreenState extends ConsumerState<SupportScreen> {
                         ),
                       ),
                     ],
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: context.surfaceSubtle,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      '${context.tr('إلى:', 'To:')} $_supportEmail',
+                      style: AppTypography.labelMedium.copyWith(
+                        color: context.textPrimary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                   ),
                   if (profile != null) ...[
                     const SizedBox(height: 6),
@@ -598,60 +819,13 @@ class _SupportScreenState extends ConsumerState<SupportScreen> {
                     ),
                   ],
                   const SizedBox(height: 12),
-                  Text(
-                    context.tr('نوع الاستفسار / الشكوى', 'Category'),
-                    style: AppTypography.labelMedium
-                        .copyWith(color: context.textSecondary),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: SupportCategory.values.map((cat) {
-                      final selected = _category == cat;
-                      return ChoiceChip(
-                        label: Text(cat.label(isAr)),
-                        selected: selected,
-                        selectedColor:
-                            AppColors.primary.withValues(alpha: 0.18),
-                        onSelected: (_) => setState(() => _category = cat),
-                      );
-                    }).toList(),
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    context.tr('درجة الأولوية', 'Priority'),
-                    style: AppTypography.labelMedium
-                        .copyWith(color: context.textSecondary),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: TicketPriority.values.map((prio) {
-                      final selected = _priority == prio;
-                      final pColor = _priorityColor(prio);
-                      return ChoiceChip(
-                        label: Text(prio.label(isAr)),
-                        selected: selected,
-                        selectedColor: pColor.withValues(alpha: 0.18),
-                        labelStyle: TextStyle(
-                          color: selected ? pColor : context.textPrimary,
-                          fontWeight:
-                              selected ? FontWeight.bold : FontWeight.normal,
-                        ),
-                        onSelected: (_) => setState(() => _priority = prio),
-                      );
-                    }).toList(),
-                  ),
-                  const SizedBox(height: 12),
                   if (orderOptions.isNotEmpty) ...[
                     DropdownButtonFormField<String?>(
                       isExpanded: true,
                       value: _selectedOrderId,
                       decoration: InputDecoration(
                         labelText: context.tr(
-                            'رقم الطلب المرتبط (اختياري)',
+                            'الطلب المرتبط (اختياري)',
                             'Related Order (Optional)'),
                         filled: true,
                         fillColor: context.inputBg,
@@ -673,18 +847,106 @@ class _SupportScreenState extends ConsumerState<SupportScreen> {
                           ),
                         ),
                       ],
-                      onChanged: (val) => setState(() => _selectedOrderId = val),
+                      onChanged: (val) {
+                        final pickedOrder = val != null ? orderById[val] : null;
+                        final pickedItems =
+                            SupportTicket.extractOrderItems(pickedOrder);
+                        setState(() {
+                          _selectedOrderId = val;
+                          if (pickedItems.length == 1) {
+                            _selectedProductId = pickedItems.first.productId;
+                            _selectedProductName =
+                                pickedItems.first.productName;
+                          } else {
+                            _selectedProductId = null;
+                            _selectedProductName = null;
+                          }
+                        });
+                      },
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 10),
+                  ],
+                  if (selectedOrder != null &&
+                      (selectedOrderItems.isNotEmpty ||
+                          (selectedOrder.vendorName ?? '').trim().isNotEmpty)) ...[
+                    Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.only(bottom: 12),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: AppColors.primary.withValues(alpha: 0.06),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: AppColors.primary.withValues(alpha: 0.2),
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (selectedOrderItems.isNotEmpty)
+                            Text(
+                              selectedOrderItems.length > 1
+                                  ? context.tr(
+                                      'اختاري الوجبة التي بها المشكلة (أو اتركي كل الوجبات):',
+                                      'Select affected meal (or keep all items):',
+                                    )
+                                  : '${context.tr('المنتج / الوجبة:', 'Product / Meal:')} ${selectedOrderItems.first.productName}',
+                              style: AppTypography.labelMedium.copyWith(
+                                color: AppColors.primary,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          if (selectedOrderItems.length > 1) ...[
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: [
+                                FilterChip(
+                                  label: Text(
+                                    context.tr('كل وجبات الطلب', 'All items'),
+                                  ),
+                                  selected: _selectedProductName == null,
+                                  onSelected: (_) => setState(() {
+                                    _selectedProductId = null;
+                                    _selectedProductName = null;
+                                  }),
+                                ),
+                                for (final item in selectedOrderItems)
+                                  FilterChip(
+                                    label: Text(item.productName),
+                                    selected:
+                                        _selectedProductName == item.productName,
+                                    onSelected: (_) => setState(() {
+                                      _selectedProductId = item.productId;
+                                      _selectedProductName = item.productName;
+                                    }),
+                                  ),
+                              ],
+                            ),
+                          ],
+                          if ((selectedOrder.vendorName ?? '')
+                              .trim()
+                              .isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              '${context.tr('المطبخ:', 'Vendor:')} ${selectedOrder.vendorName!.trim()}',
+                              style: AppTypography.bodySmall
+                                  .copyWith(color: context.textSecondary),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
                   ],
                   TextField(
                     controller: _subjectController,
                     style: TextStyle(color: context.textPrimary),
                     decoration: InputDecoration(
-                      labelText: context.tr('موضوع التذكرة *', 'Subject *'),
+                      labelText: context.tr('الموضوع *', 'Subject *'),
                       hintText: context.tr(
-                        'مثال: تأخر في توصيل الطلب أو استفسار عن التحويل',
-                        'e.g. Delayed order or payment question',
+                        'مثال: مشكلة في الوجبة أو استفسار عن الطلب',
+                        'e.g. Meal issue or order inquiry',
                       ),
                       hintStyle:
                           TextStyle(fontSize: 12.5, color: context.textMuted),
@@ -702,10 +964,10 @@ class _SupportScreenState extends ConsumerState<SupportScreen> {
                     maxLines: 3,
                     style: TextStyle(color: context.textPrimary),
                     decoration: InputDecoration(
-                      labelText: context.tr('تفاصيل الرسالة *', 'Message *'),
+                      labelText: context.tr('نص الرسالة *', 'Message *'),
                       hintText: context.tr(
-                        'اكتب تفاصيل استفسارك أو مشكلتك هنا وسيصل فوراً لصندوق الدعم...',
-                        'Write full details; delivered directly to the Admin Inbox...',
+                        'اكتبي تفاصيل المشكلة هنا لتصل إلى فريق الدعم...',
+                        'Write full details for Support Team...',
                       ),
                       hintStyle:
                           TextStyle(fontSize: 12.5, color: context.textMuted),
@@ -733,7 +995,7 @@ class _SupportScreenState extends ConsumerState<SupportScreen> {
                         icon: const Icon(Icons.add_photo_alternate_outlined,
                             size: 18),
                         label: Text(
-                          context.tr('إرفاق صورة / لقطة شاشة', 'Attach Screenshot'),
+                          context.tr('إرفاق صورة (اختياري)', 'Attach Image'),
                         ),
                       ),
                       if (_attachmentBytes != null)
@@ -785,7 +1047,9 @@ class _SupportScreenState extends ConsumerState<SupportScreen> {
                   SizedBox(
                     width: double.infinity,
                     child: ElevatedButton.icon(
-                      onPressed: _isSending ? null : _sendTicket,
+                      onPressed: _isSending
+                          ? null
+                          : () => _sendTicket(selectedOrder: selectedOrder),
                       icon: _isSending
                           ? const SizedBox(
                               width: 16,
@@ -795,8 +1059,8 @@ class _SupportScreenState extends ConsumerState<SupportScreen> {
                             )
                           : const Icon(Icons.send, size: 16),
                       label: Text(_isSending
-                          ? context.tr('جاري الحفظ والإرسال...', 'Sending...')
-                          : context.tr('إرسال الاستفسار', 'Send Ticket')),
+                          ? context.tr('جاري الإرسال...', 'Sending...')
+                          : context.tr('إرسال الرسالة', 'Send Message')),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: AppColors.primary,
                         foregroundColor: Colors.white,
@@ -812,9 +1076,9 @@ class _SupportScreenState extends ConsumerState<SupportScreen> {
 
             const SizedBox(height: 24),
 
-            // ── User Ticket History & In-App Conversations ─────────────────────
+            // ── User Message History & Conversations ────────────────────────
             Text(
-              context.tr('تذاكري ومحادثات الدعم', 'My Support Tickets'),
+              context.tr('رسائلي السابقة', 'My Support Messages'),
               style: TextStyle(
                 fontSize: 16,
                 fontWeight: FontWeight.bold,
@@ -828,8 +1092,8 @@ class _SupportScreenState extends ConsumerState<SupportScreen> {
               style: TextStyle(color: context.textPrimary),
               decoration: InputDecoration(
                 hintText: context.tr(
-                  'بحث برقم التذكرة أو رقم الطلب أو الموضوع...',
-                  'Search ticket ID, order ID, or subject...',
+                  'بحث باسم الوجبة أو رقم الطلب أو الموضوع...',
+                  'Search by meal, order number, or subject...',
                 ),
                 prefixIcon: const Icon(Icons.search),
                 filled: true,
@@ -849,18 +1113,25 @@ class _SupportScreenState extends ConsumerState<SupportScreen> {
               ),
               error: (e, _) => AppErrorWidget(
                 message: context.tr(
-                    'تعذر تحميل تذاكر الدعم', 'Failed to load tickets'),
+                    'تعذر تحميل رسائل الدعم', 'Failed to load messages'),
               ),
               data: (tickets) {
                 final q = _ticketQuery.trim().toLowerCase();
                 final filtered = q.isEmpty
                     ? tickets
                     : tickets.where((t) {
+                        final linkedOrder =
+                            t.orderId != null ? orderById[t.orderId!] : null;
+                        final orderCtx =
+                            t.resolveOrderContext(linkedOrder: linkedOrder);
                         final hay = [
                           t.displayCode,
                           t.id,
                           t.subject,
                           t.orderId ?? '',
+                          orderCtx.orderNumber ?? '',
+                          orderCtx.productName ?? '',
+                          orderCtx.vendorName ?? '',
                         ].join(' ').toLowerCase();
                         return hay.contains(q);
                       }).toList();
@@ -876,8 +1147,8 @@ class _SupportScreenState extends ConsumerState<SupportScreen> {
                     ),
                     child: Text(
                       context.tr(
-                        'لا توجد تذاكر دعم مسجلة بعد. عند إرسال رسالة ستظهر محادثتك وردود الإدارة هنا.',
-                        'No support tickets yet. Submitted tickets and Admin replies appear here.',
+                        'لا توجد رسائل دعم بعد. عند إرسال رسالة ستظهر محادثتك وردود الإدارة هنا.',
+                        'No support messages yet. Sent messages and Admin replies appear here.',
                       ),
                       style: AppTypography.bodySmall
                           .copyWith(color: context.textSecondary),
@@ -889,7 +1160,10 @@ class _SupportScreenState extends ConsumerState<SupportScreen> {
                   children: [
                     ...filtered.map((t) {
                       final sColor = _statusColor(t.status);
-                      final pColor = _priorityColor(t.priority);
+                      final linkedOrder =
+                          t.orderId != null ? orderById[t.orderId!] : null;
+                      final orderCtx =
+                          t.resolveOrderContext(linkedOrder: linkedOrder);
                       return InkWell(
                         onTap: () => Navigator.of(context).push(
                           MaterialPageRoute(
@@ -918,7 +1192,7 @@ class _SupportScreenState extends ConsumerState<SupportScreen> {
                                 children: [
                                   Expanded(
                                     child: Text(
-                                      '${t.displayCode} • ${t.subject}',
+                                      t.subject,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: AppTypography.titleSmall.copyWith(
@@ -945,108 +1219,89 @@ class _SupportScreenState extends ConsumerState<SupportScreen> {
                                   ),
                                 ],
                               ),
-                              const SizedBox(height: 6),
-                              Wrap(
-                                spacing: 6,
-                                runSpacing: 4,
-                                children: [
-                                  Chip(
-                                    visualDensity: VisualDensity.compact,
-                                    label: Text(
-                                      t.category.label(isAr),
-                                      style: const TextStyle(fontSize: 11),
-                                    ),
+                              if (orderCtx.productName != null &&
+                                  orderCtx.productName!.isNotEmpty) ...[
+                                const SizedBox(height: 5),
+                                Text(
+                                  '${context.tr('المنتج / الوجبة:', 'Product / Meal:')} ${orderCtx.productName!}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppTypography.labelMedium.copyWith(
+                                    color: AppColors.primary,
+                                    fontWeight: FontWeight.w700,
                                   ),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 8, vertical: 4),
-                                    decoration: BoxDecoration(
-                                      color: pColor.withValues(alpha: 0.14),
-                                      borderRadius: AppRadius.chip,
-                                    ),
-                                    child: Text(
-                                      t.priority.label(isAr),
-                                      style: TextStyle(
-                                        color: pColor,
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.bold,
-                                      ),
-                                    ),
-                                  ),
-                                  if (t.orderId != null &&
-                                      t.orderId!.isNotEmpty)
-                                    Chip(
-                                      visualDensity: VisualDensity.compact,
-                                      label: Text(
-                                        '#${t.orderId}',
-                                        style: const TextStyle(fontSize: 11),
-                                      ),
-                                    ),
-                                  if (t.isOverdue)
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 8, vertical: 4),
-                                      decoration: BoxDecoration(
-                                        color: AppColors.error
-                                            .withValues(alpha: 0.14),
-                                        borderRadius: AppRadius.chip,
-                                      ),
-                                      child: Text(
-                                        context.tr('متأخرة SLA', 'Overdue'),
-                                        style: const TextStyle(
-                                          color: AppColors.error,
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.bold,
+                                ),
+                              ],
+                              if ((orderCtx.orderNumber ?? '').isNotEmpty ||
+                                  (orderCtx.vendorName ?? '').isNotEmpty) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  [
+                                    if ((orderCtx.orderNumber ?? '').isNotEmpty)
+                                      '${context.tr('الطلب:', 'Order:')} #${orderCtx.orderNumber!}',
+                                    if ((orderCtx.vendorName ?? '').isNotEmpty)
+                                      '${context.tr('المطبخ:', 'Vendor:')} ${orderCtx.vendorName!}',
+                                  ].join(' • '),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppTypography.labelSmall
+                                      .copyWith(color: context.textSecondary),
+                                ),
+                              ],
+                              if (t.attachmentCount > 0 || t.unreadByUser > 0) ...[
+                                const SizedBox(height: 6),
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 4,
+                                  children: [
+                                    if (t.attachmentCount > 0)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 8, vertical: 4),
+                                        decoration: BoxDecoration(
+                                          color: context.surfaceSubtle,
+                                          borderRadius: AppRadius.chip,
                                         ),
-                                      ),
-                                    ),
-                                  if (t.attachmentCount > 0)
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 8, vertical: 4),
-                                      decoration: BoxDecoration(
-                                        color: context.surfaceSubtle,
-                                        borderRadius: AppRadius.chip,
-                                      ),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Icon(Icons.attach_file_rounded,
-                                              size: 12,
-                                              color: context.textSecondary),
-                                          const SizedBox(width: 2),
-                                          Text(
-                                            '${t.attachmentCount}',
-                                            style: TextStyle(
-                                              fontSize: 11,
-                                              color: context.textSecondary,
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(Icons.attach_file_rounded,
+                                                size: 12,
+                                                color: context.textSecondary),
+                                            const SizedBox(width: 2),
+                                            Text(
+                                              '${t.attachmentCount}',
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                color: context.textSecondary,
+                                              ),
                                             ),
+                                          ],
+                                        ),
+                                      ),
+                                    if (t.unreadByUser > 0)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 8, vertical: 4),
+                                        decoration: BoxDecoration(
+                                          color: AppColors.primary,
+                                          borderRadius: AppRadius.chip,
+                                        ),
+                                        child: Text(
+                                          context.tr(
+                                            'رد جديد من الإدارة (${t.unreadByUser})',
+                                            '${t.unreadByUser} New Admin Reply',
                                           ),
-                                        ],
-                                      ),
-                                    ),
-                                  if (t.unreadByUser > 0)
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 8, vertical: 4),
-                                      decoration: BoxDecoration(
-                                        color: AppColors.primary,
-                                        borderRadius: AppRadius.chip,
-                                      ),
-                                      child: Text(
-                                        context.tr(
-                                          'رد جديد من الإدارة (${t.unreadByUser})',
-                                          '${t.unreadByUser} New Admin Reply',
-                                        ),
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.bold,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.bold,
+                                          ),
                                         ),
                                       ),
-                                    ),
-                                ],
-                              ),
+                                  ],
+                                ),
+                              ],
                               if (t.lastMessage != null &&
                                   t.lastMessage!.isNotEmpty) ...[
                                 const SizedBox(height: 6),
@@ -1095,7 +1350,7 @@ class _SupportScreenState extends ConsumerState<SupportScreen> {
                         },
                         icon: const Icon(Icons.expand_more_rounded),
                         label: Text(
-                          context.tr('تحميل تذاكر أقدم', 'Load More Tickets'),
+                          context.tr('تحميل رسائل أقدم', 'Load More Messages'),
                         ),
                       ),
                   ],

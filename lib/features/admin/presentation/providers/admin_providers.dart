@@ -1,3 +1,4 @@
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -164,6 +165,22 @@ final adminBannersProvider =
 
 // ── Admin Control Service ─────────────────────────────────────────────────────
 
+class DeleteUserResult {
+  const DeleteUserResult({
+    required this.ok,
+    this.authDeleted = false,
+    this.deactivatedOnly = false,
+    this.errorMessage,
+    this.infoMessage,
+  });
+
+  final bool ok;
+  final bool authDeleted;
+  final bool deactivatedOnly;
+  final String? errorMessage;
+  final String? infoMessage;
+}
+
 class AdminControlService {
   AdminControlService(this._ref);
   final Ref _ref;
@@ -207,6 +224,134 @@ class AdminControlService {
       'is_suspended': suspend,
       'updated_at': DateTime.now().toIso8601String(),
     });
+  }
+
+  /// Securely deletes a Customer/Vendor account via privileged Cloud Function (`adminManageUser`),
+  /// preserving historical orders, payments, support threads, and audit logs.
+  /// If Cloud Functions are not deployed yet (Spark plan), never fakes Auth deletion — instead
+  /// safely deactivates login access and removes active personal/catalog nodes while reporting the blocker.
+  Future<DeleteUserResult> deleteUserAccount({
+    required String uid,
+    required String? currentAdminUid,
+    required String role,
+  }) async {
+    if (uid.trim().isEmpty) {
+      return const DeleteUserResult(
+        ok: false,
+        errorMessage: 'معرف الحساب غير صالح.',
+      );
+    }
+    if (currentAdminUid != null && uid == currentAdminUid) {
+      return const DeleteUserResult(
+        ok: false,
+        errorMessage: 'لا يمكن حذف حسابك الإداري النشط.',
+      );
+    }
+    if (role.trim().toLowerCase() == 'admin') {
+      return const DeleteUserResult(
+        ok: false,
+        errorMessage: 'لا يمكن حذف حسابات الإدارة.',
+      );
+    }
+
+    try {
+      final res = await _ref
+          .read(firebaseFunctionsProvider)
+          .httpsCallable('adminManageUser')
+          .call({'user_id': uid, 'action': 'delete'})
+          .timeout(const Duration(seconds: 12));
+      final data = res.data is Map ? res.data as Map : const {};
+      final authDeleted = data['auth_deleted'] == true;
+      return DeleteUserResult(
+        ok: true,
+        authDeleted: authDeleted,
+        infoMessage: authDeleted
+            ? 'تم حذف الحساب من Firebase Authentication وقاعدة البيانات مع الحفاظ على سجل الطلبات والمدفوعات والدعم ✓'
+            : 'تم حذف سجل الحساب من قاعدة البيانات مع الحفاظ على سجل الطلبات والمدفوعات والدعم ✓',
+      );
+    } on FirebaseFunctionsException catch (e) {
+      if (e.code == 'permission-denied' ||
+          e.code == 'failed-precondition' ||
+          e.code == 'invalid-argument' ||
+          e.code == 'unauthenticated') {
+        return DeleteUserResult(
+          ok: false,
+          errorMessage: e.message ?? 'غير مصرح بتنفيذ حذف الحساب.',
+        );
+      }
+      // Fall through only when function is undeployed/unavailable on Spark
+      if (e.code != 'not-found' && e.code != 'unavailable') {
+        return DeleteUserResult(
+          ok: false,
+          errorMessage: e.message ?? 'تعذر حذف الحساب من الخادم.',
+        );
+      }
+    } catch (_) {
+      // Network/function missing -> continue to guarded RTDB deactivation
+    }
+
+    // Safest available Spark fallback: disable login via `is_suspended: true` + `is_deleted: true`
+    // (preserving node prevents Firebase Auth re-creating a fresh profile) & clean non-financial data.
+    try {
+      final db = _ref.read(firebaseDatabaseProvider);
+      final nowIso = DateTime.now().toIso8601String();
+
+      await db.ref('profiles/$uid').update({
+        'is_suspended': true,
+        'is_deleted': true,
+        'deleted_at': nowIso,
+        'updated_at': nowIso,
+      });
+
+      await Future.wait([
+        db.ref('addresses/$uid').remove().catchError((_) {}),
+        db.ref('favorites/$uid').remove().catchError((_) {}),
+        db.ref('notifications/$uid').remove().catchError((_) {}),
+        db.ref('vendors_private/$uid').remove().catchError((_) {}),
+      ]);
+
+      final vendorSnap = await db.ref('vendors/$uid').get();
+      if (vendorSnap.exists) {
+        await db.ref('vendors/$uid').update({
+          'is_active': false,
+          'is_verified': false,
+          'owner_deleted': true,
+          'deleted_at': nowIso,
+          'updated_at': nowIso,
+        });
+      }
+
+      try {
+        final prodsSnap = await db
+            .ref('products')
+            .orderByChild('vendor_id')
+            .equalTo(uid)
+            .get();
+        if (prodsSnap.exists && prodsSnap.value is Map) {
+          final prodsMap = Map<String, dynamic>.from(prodsSnap.value as Map);
+          for (final pid in prodsMap.keys) {
+            await db.ref('products/$pid').update({
+              'is_deleted': true,
+              'is_available': false,
+              'updated_at': nowIso,
+            });
+          }
+        }
+      } catch (_) {}
+
+      return const DeleteUserResult(
+        ok: true,
+        authDeleted: false,
+        deactivatedOnly: true,
+        infoMessage:
+            'تم تعطيل الحساب وإزالة بياناته النشطة مع حفظ السجلات المالية؛ ملاحظة: حذف سجل الدخول من Firebase Auth يتطلب نشر Cloud Function (ترقية Blaze).',
+      );
+    } catch (e) {
+      return DeleteUserResult(
+        ok: false,
+        errorMessage: 'تعذر تعطيل أو حذف الحساب: $e',
+      );
+    }
   }
 
   Future<void> verifyOrderPayment(String orderId, bool approved) async {

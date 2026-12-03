@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../../core/constants/route_names.dart';
+import '../../../../core/domain/entities/order_model.dart';
 import '../../../../core/domain/entities/promo_code.dart';
 import '../../../../core/domain/entities/support_ticket.dart';
 import '../../../../core/domain/entities/vendor.dart';
@@ -833,6 +834,32 @@ class _OrdersAndPaymentsTab extends ConsumerWidget {
                     style: AppTypography.bodySmall
                         .copyWith(color: context.textSecondary),
                   ),
+                  Builder(
+                    builder: (context) {
+                      final itemsLabel = SupportTicket.formatOrderItemsLabel(o);
+                      final vendorText = (o.vendorName ?? '').trim();
+                      if ((itemsLabel == null || itemsLabel.isEmpty) &&
+                          vendorText.isEmpty) {
+                        return const SizedBox.shrink();
+                      }
+                      final details = [
+                        if (itemsLabel != null && itemsLabel.isNotEmpty)
+                          '${context.tr('الطلب:', 'Items:')} $itemsLabel',
+                        if (vendorText.isNotEmpty)
+                          '${context.tr('المطبخ:', 'Vendor:')} $vendorText',
+                      ].join(' • ');
+                      return Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(
+                          details,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTypography.bodySmall
+                              .copyWith(color: context.textPrimary),
+                        ),
+                      );
+                    },
+                  ),
                   if (o.paymentReference != null &&
                       o.paymentReference!.isNotEmpty)
                     Text(
@@ -1073,6 +1100,15 @@ class _AdminSupportInboxTabState extends ConsumerState<_AdminSupportInboxTab> {
   Widget build(BuildContext context) {
     final isAr = context.isAr;
     final tickets = ref.watch(adminTicketsProvider).asData?.value ?? const [];
+    final orders = ref.watch(adminOrdersProvider).asData?.value ?? const [];
+    final vendors = ref.watch(adminVendorsProvider).asData?.value ?? const [];
+    final orderById = <String, OrderModel>{
+      for (final o in orders) o.id: o,
+    };
+    final vendorById = <String, String>{
+      for (final v in vendors)
+        if (v.id.isNotEmpty) v.id: v.name,
+    };
     final currentLimit = ref.watch(adminTicketsLimitProvider);
     final currentAdminId = ref.watch(authProvider).profile?.id;
     final supportSvc = ref.read(supportServiceProvider);
@@ -1100,6 +1136,12 @@ class _AdminSupportInboxTabState extends ConsumerState<_AdminSupportInboxTab> {
         return false;
       }
       if (query.isNotEmpty) {
+        final linkedOrder = t.orderId != null ? orderById[t.orderId!] : null;
+        final orderCtx = t.resolveOrderContext(
+          linkedOrder: linkedOrder,
+          fallbackVendorName:
+              t.vendorId != null ? vendorById[t.vendorId!] : null,
+        );
         final haystack = [
           t.id,
           t.displayCode,
@@ -1107,6 +1149,10 @@ class _AdminSupportInboxTabState extends ConsumerState<_AdminSupportInboxTab> {
           t.userName ?? '',
           t.userEmail ?? '',
           t.orderId ?? '',
+          orderCtx.orderNumber ?? '',
+          orderCtx.productName ?? '',
+          orderCtx.orderItemsSummary ?? '',
+          orderCtx.vendorName ?? '',
           t.assignedAdminName ?? '',
           t.assignedAdminEmail ?? '',
           t.lastMessage ?? '',
@@ -1540,9 +1586,21 @@ class _AdminSupportInboxTabState extends ConsumerState<_AdminSupportInboxTab> {
                           color: Colors.blueGrey,
                         ),
                         if (t.orderId != null && t.orderId!.isNotEmpty)
-                          _StatusChip(
-                            label: '#${t.orderId}',
-                            color: Colors.teal,
+                          Builder(
+                            builder: (context) {
+                              final linkedOrder = orderById[t.orderId!];
+                              final orderCtx = t.resolveOrderContext(
+                                linkedOrder: linkedOrder,
+                                fallbackVendorName: t.vendorId != null
+                                    ? vendorById[t.vendorId!]
+                                    : null,
+                              );
+                              return _StatusChip(
+                                label:
+                                    '#${orderCtx.orderNumber ?? t.orderId!}',
+                                color: Colors.teal,
+                              );
+                            },
                           ),
                         if (t.attachmentCount > 0)
                           _StatusChip(
@@ -1583,16 +1641,70 @@ class _AdminSupportInboxTabState extends ConsumerState<_AdminSupportInboxTab> {
                         fontWeight: FontWeight.w600,
                       ),
                     ),
-                    if (t.lastMessage != null && t.lastMessage!.isNotEmpty) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        t.lastMessage!,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppTypography.bodySmall
-                            .copyWith(color: context.textSecondary),
-                      ),
-                    ],
+                    Builder(
+                      builder: (context) {
+                        final linkedOrder =
+                            t.orderId != null ? orderById[t.orderId!] : null;
+                        final orderCtx = t.resolveOrderContext(
+                          linkedOrder: linkedOrder,
+                          fallbackVendorName: t.vendorId != null
+                              ? vendorById[t.vendorId!]
+                              : null,
+                        );
+                        final hasLastMsg = t.lastMessage != null &&
+                            t.lastMessage!.trim().isNotEmpty;
+                        if (!orderCtx.hasAny && !hasLastMsg) {
+                          return const SizedBox.shrink();
+                        }
+                        return Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (orderCtx.productName != null &&
+                                  orderCtx.productName!.isNotEmpty)
+                                Text(
+                                  '${context.tr('المنتج / الوجبة:', 'Product / Meal:')} ${orderCtx.productName!}',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppTypography.labelMedium.copyWith(
+                                    color: AppColors.primary,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              if (orderCtx.orderNumber != null &&
+                                  orderCtx.orderNumber!.isNotEmpty)
+                                Text(
+                                  '${context.tr('الطلب:', 'Order:')} #${orderCtx.orderNumber!}${(orderCtx.vendorName ?? '').isNotEmpty ? ' • ${context.tr('المطبخ:', 'Vendor:')} ${orderCtx.vendorName!}' : ''}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppTypography.bodySmall
+                                      .copyWith(color: context.textPrimary),
+                                )
+                              else if (orderCtx.vendorName != null &&
+                                  orderCtx.vendorName!.isNotEmpty)
+                                Text(
+                                  '${context.tr('المطبخ:', 'Vendor:')} ${orderCtx.vendorName!}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppTypography.bodySmall
+                                      .copyWith(color: context.textPrimary),
+                                ),
+                              if (hasLastMsg) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  '${context.tr('المشكلة:', 'Issue:')} ${t.lastMessage!.trim()}',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppTypography.bodySmall
+                                      .copyWith(color: context.textSecondary),
+                                ),
+                              ],
+                            ],
+                          ),
+                        );
+                      },
+                    ),
                     const SizedBox(height: 6),
                     Wrap(
                       spacing: 10,
@@ -1715,13 +1827,132 @@ class _AdminSupportInboxTabState extends ConsumerState<_AdminSupportInboxTab> {
 
 // ── Tab 6: User Accounts ──────────────────────────────────────────────────────
 
-class _UsersTab extends ConsumerWidget {
+class _UsersTab extends ConsumerStatefulWidget {
   const _UsersTab();
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final users = ref.watch(adminUsersProvider).asData?.value ?? const [];
+  ConsumerState<_UsersTab> createState() => _UsersTabState();
+}
+
+class _UsersTabState extends ConsumerState<_UsersTab> {
+  String? _busyUid;
+  final Set<String> _hiddenUids = <String>{};
+
+  Future<void> _confirmAndDeleteUser(
+    BuildContext context, {
+    required Map<String, dynamic> user,
+    required String uid,
+    required String role,
+    required String? currentAdminUid,
+  }) async {
+    final fullName = (user['full_name'] ?? 'مستخدم').toString().trim();
+    final contact =
+        (user['email'] ?? user['phone'] ?? uid).toString().trim();
+    final messenger = ScaffoldMessenger.of(context);
+    final okFallbackMsg = context.tr(
+      'تم حذف الحساب وتنظيف بياناته بنجاح.',
+      'Account removed and cleaned up successfully.',
+    );
+    final errFallbackMsg = context.tr(
+      'تعذر حذف الحساب.',
+      'Failed to delete account.',
+    );
+    final roleLabel = role.toLowerCase() == 'vendor'
+        ? context.tr('طاهية / شيف', 'Vendor')
+        : context.tr('عميل', 'Customer');
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        title: Row(
+          children: [
+            const Icon(Icons.delete_forever_rounded, color: AppColors.error),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                context.tr('تأكيد حذف الحساب', 'Confirm Account Deletion'),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          context.tr(
+            'هل أنت متأكد من حذف حساب "$fullName" ($contact — $roleLabel)؟\n\n'
+            '• سيتم إزالة البيانات الشخصية ونشاط المتجر والوجبات.\n'
+            '• سيتم الاحتفاظ بسجلات الطلبات والمدفوعات والدعم الفني لأغراض المراجعة المالية والقانونية.',
+            'Delete account "$fullName" ($contact — $roleLabel)?\n\n'
+            '• Personal profile, addresses, favorites, and active vendor storefront will be cleaned up.\n'
+            '• Historical orders, payment records, support conversations, and audit logs will be preserved.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: Text(context.tr('إلغاء', 'Cancel')),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.error,
+              foregroundColor: Colors.white,
+              minimumSize: const Size(0, 44),
+            ),
+            child: Text(context.tr('حذف الحساب', 'Delete Account')),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _busyUid = uid);
     final admin = ref.read(adminControlServiceProvider);
+    final res = await admin.deleteUserAccount(
+      uid: uid,
+      currentAdminUid: currentAdminUid,
+      role: role,
+    );
+
+    if (!mounted) return;
+    setState(() {
+      _busyUid = null;
+      if (res.ok) {
+        _hiddenUids.add(uid);
+      }
+    });
+
+    if (res.ok) {
+      ref.invalidate(adminUsersProvider);
+      ref.invalidate(adminVendorsProvider);
+      ref.invalidate(adminProductsProvider);
+    }
+
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          res.ok
+              ? (res.infoMessage ?? okFallbackMsg)
+              : (res.errorMessage ?? errFallbackMsg),
+        ),
+        backgroundColor: res.ok ? AppColors.success : AppColors.error,
+        duration: const Duration(seconds: 5),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rawUsers = ref.watch(adminUsersProvider).asData?.value ?? const [];
+    final users = rawUsers
+        .where((u) =>
+            u['is_deleted'] != true &&
+            !_hiddenUids.contains(u['id']?.toString()))
+        .toList();
+    final admin = ref.read(adminControlServiceProvider);
+    final currentAdminUid = ref.watch(authProvider).user?.uid ??
+        ref.watch(authProvider).profile?.id ??
+        ref.watch(currentProfileProvider)?.id;
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -1735,7 +1966,10 @@ class _UsersTab extends ConsumerWidget {
         ...users.map((u) {
           final uid = u['id'].toString();
           final role = (u['role'] ?? 'customer').toString();
+          final isAdminRole = role.toLowerCase() == 'admin';
+          final isSelf = currentAdminUid != null && uid == currentAdminUid;
           final suspended = u['is_suspended'] == true;
+          final isBusy = _busyUid == uid;
           return Container(
             margin: const EdgeInsets.only(bottom: 8),
             padding: const EdgeInsets.all(12),
@@ -1750,10 +1984,54 @@ class _UsersTab extends ConsumerWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        (u['full_name'] ?? 'مستخدم').toString(),
-                        style: AppTypography.titleSmall
-                            .copyWith(color: context.textPrimary),
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              (u['full_name'] ?? 'مستخدم').toString(),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTypography.titleSmall
+                                  .copyWith(color: context.textPrimary),
+                            ),
+                          ),
+                          if (isSelf) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: AppColors.primary.withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                context.tr('حسابك', 'You'),
+                                style: AppTypography.labelSmall.copyWith(
+                                  color: AppColors.primary,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
+                          if (suspended) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: AppColors.error.withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                context.tr('موقوف', 'Suspended'),
+                                style: AppTypography.labelSmall.copyWith(
+                                  color: AppColors.error,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                       Text(
                         '${u['email'] ?? u['phone'] ?? ''} • $role',
@@ -1763,22 +2041,56 @@ class _UsersTab extends ConsumerWidget {
                     ],
                   ),
                 ),
-                if (role != 'admin')
-                  OutlinedButton(
-                    onPressed: () =>
-                        admin.manageUserSuspended(uid, !suspended),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor:
-                          suspended ? AppColors.success : AppColors.error,
-                      minimumSize: Size.zero,
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 6),
-                    ),
-                    child: Text(
-                      suspended
-                          ? context.tr('تفعيل', 'Activate')
-                          : context.tr('إيقاف', 'Suspend'),
-                    ),
+                if (!isAdminRole && !isSelf)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      OutlinedButton(
+                        onPressed: isBusy
+                            ? null
+                            : () async {
+                                await admin.manageUserSuspended(uid, !suspended);
+                                if (mounted) {
+                                  ref.invalidate(adminUsersProvider);
+                                }
+                              },
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor:
+                              suspended ? AppColors.success : AppColors.error,
+                          minimumSize: Size.zero,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 6),
+                        ),
+                        child: Text(
+                          suspended
+                              ? context.tr('تفعيل', 'Activate')
+                              : context.tr('إيقاف', 'Suspend'),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      if (isBusy)
+                        const SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      else
+                        IconButton(
+                          key: ValueKey('delete_user_$uid'),
+                          icon: const Icon(
+                            Icons.delete_outline_rounded,
+                            color: AppColors.error,
+                          ),
+                          tooltip: context.tr('حذف الحساب', 'Delete Account'),
+                          onPressed: () => _confirmAndDeleteUser(
+                            context,
+                            user: u,
+                            uid: uid,
+                            role: role,
+                            currentAdminUid: currentAdminUid,
+                          ),
+                        ),
+                    ],
                   ),
               ],
             ),

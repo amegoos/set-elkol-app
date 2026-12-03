@@ -1,4 +1,5 @@
 import 'package:equatable/equatable.dart';
+import 'order_model.dart';
 
 enum TicketStatus {
   open,
@@ -181,6 +182,25 @@ enum SupportCategory {
   }
 }
 
+class SupportOrderContext {
+  const SupportOrderContext({
+    this.orderNumber,
+    this.productName,
+    this.orderItemsSummary,
+    this.vendorName,
+  });
+
+  final String? orderNumber;
+  final String? productName;
+  final String? orderItemsSummary;
+  final String? vendorName;
+
+  bool get hasAny =>
+      (productName != null && productName!.isNotEmpty) ||
+      (orderNumber != null && orderNumber!.isNotEmpty) ||
+      (vendorName != null && vendorName!.isNotEmpty);
+}
+
 class SupportTicket extends Equatable {
   const SupportTicket({
     required this.id,
@@ -192,6 +212,12 @@ class SupportTicket extends Equatable {
     this.category = SupportCategory.general,
     required this.subject,
     this.orderId,
+    this.orderNumber,
+    this.productId,
+    this.productName,
+    this.orderItemsSummary,
+    this.vendorId,
+    this.vendorName,
     this.status = TicketStatus.open,
     this.priority = TicketPriority.normal,
     this.assignedAdminId,
@@ -227,6 +253,12 @@ class SupportTicket extends Equatable {
   final SupportCategory category;
   final String subject;
   final String? orderId;
+  final String? orderNumber;
+  final String? productId;
+  final String? productName;
+  final String? orderItemsSummary;
+  final String? vendorId;
+  final String? vendorName;
   final TicketStatus status;
   final TicketPriority priority;
   final String? assignedAdminId;
@@ -349,6 +381,106 @@ class SupportTicket extends Equatable {
           ? ticketNumber!
           : 'TKT-${id.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '').padRight(6, '0').substring(0, 6).toUpperCase()}';
 
+  static bool isGenericMealLabel(String? raw) {
+    final norm = (raw ?? '').trim().toLowerCase();
+    return norm.isEmpty ||
+        norm == 'meal' ||
+        norm == 'meals' ||
+        norm == 'homemade meal' ||
+        norm == 'item' ||
+        norm == 'items' ||
+        norm == 'وجبة' ||
+        norm == 'وجبة بيتي' ||
+        norm == 'الوجبة' ||
+        norm == 'أكلة';
+  }
+
+  static List<({String? productId, String productName, int quantity})>
+      extractOrderItems(OrderModel? order) {
+    if (order == null || order.items.isEmpty) return const [];
+    final out = <({String? productId, String productName, int quantity})>[];
+    for (final item in order.items) {
+      final rawName = (item['product_name'] ??
+              item['product_name_snapshot'] ??
+              item['name'] ??
+              item['title'] ??
+              '')
+          .toString()
+          .trim();
+      if (rawName.isEmpty || isGenericMealLabel(rawName)) continue;
+      final qty = (item['quantity'] as num?)?.toInt() ?? 1;
+      final pid = item['product_id']?.toString().trim();
+      out.add((
+        productId: (pid != null && pid.isNotEmpty) ? pid : null,
+        productName: rawName,
+        quantity: qty > 0 ? qty : 1,
+      ));
+    }
+    return out;
+  }
+
+  static String? formatOrderItemsLabel(OrderModel? order) {
+    final items = extractOrderItems(order);
+    if (items.isEmpty) return null;
+    if (items.length == 1) {
+      final it = items.first;
+      return it.quantity > 1
+          ? '${it.quantity}x ${it.productName}'
+          : it.productName;
+    }
+    return items
+        .map((it) =>
+            it.quantity > 1 ? '${it.quantity}x ${it.productName}' : it.productName)
+        .join('، ');
+  }
+
+  /// Resolves real product, order number, and vendor details from the ticket snapshot
+  /// and falls back cleanly to the linked [OrderModel] for legacy/incomplete tickets.
+  SupportOrderContext resolveOrderContext({
+    OrderModel? linkedOrder,
+    String? fallbackVendorName,
+  }) {
+    final resolvedOrderNum = (orderNumber != null && orderNumber!.trim().isNotEmpty)
+        ? orderNumber!.trim()
+        : (linkedOrder?.orderNumber != null &&
+                linkedOrder!.orderNumber!.trim().isNotEmpty)
+            ? linkedOrder.orderNumber!.trim()
+            : (orderId != null && orderId!.trim().isNotEmpty
+                ? orderId!.trim()
+                : null);
+
+    final orderSummary = (orderItemsSummary != null &&
+            orderItemsSummary!.trim().isNotEmpty &&
+            !isGenericMealLabel(orderItemsSummary))
+        ? orderItemsSummary!.trim()
+        : formatOrderItemsLabel(linkedOrder);
+
+    String? resolvedProduct;
+    if (productName != null &&
+        productName!.trim().isNotEmpty &&
+        !isGenericMealLabel(productName)) {
+      resolvedProduct = productName!.trim();
+    } else if (orderSummary != null && orderSummary.isNotEmpty) {
+      resolvedProduct = orderSummary;
+    }
+
+    final resolvedVendor = (vendorName != null && vendorName!.trim().isNotEmpty)
+        ? vendorName!.trim()
+        : (linkedOrder?.vendorName != null &&
+                linkedOrder!.vendorName!.trim().isNotEmpty)
+            ? linkedOrder.vendorName!.trim()
+            : (fallbackVendorName != null && fallbackVendorName.trim().isNotEmpty
+                ? fallbackVendorName.trim()
+                : null);
+
+    return SupportOrderContext(
+      orderNumber: resolvedOrderNum,
+      productName: resolvedProduct,
+      orderItemsSummary: orderSummary,
+      vendorName: resolvedVendor,
+    );
+  }
+
   factory SupportTicket.fromJson(Map<String, dynamic> json) {
     return SupportTicket(
       id: json['id']?.toString() ?? '',
@@ -368,6 +500,25 @@ class SupportTicket extends Equatable {
       orderId: json['order_id']?.toString().trim().isEmpty == true
           ? null
           : json['order_id']?.toString(),
+      orderNumber: json['order_number']?.toString().trim().isEmpty == true
+          ? null
+          : json['order_number']?.toString(),
+      productId: json['product_id']?.toString().trim().isEmpty == true
+          ? null
+          : json['product_id']?.toString(),
+      productName: json['product_name']?.toString().trim().isEmpty == true
+          ? null
+          : json['product_name']?.toString(),
+      orderItemsSummary:
+          json['order_items_summary']?.toString().trim().isEmpty == true
+              ? null
+              : json['order_items_summary']?.toString(),
+      vendorId: json['vendor_id']?.toString().trim().isEmpty == true
+          ? null
+          : json['vendor_id']?.toString(),
+      vendorName: json['vendor_name']?.toString().trim().isEmpty == true
+          ? null
+          : json['vendor_name']?.toString(),
       status: TicketStatus.fromString(json['status']?.toString() ?? 'open'),
       priority: TicketPriority.fromString(
           json['priority']?.toString() ?? 'normal'),
@@ -414,6 +565,12 @@ class SupportTicket extends Equatable {
       'category': category.dbValue,
       'subject': subject,
       if (orderId != null) 'order_id': orderId,
+      if (orderNumber != null) 'order_number': orderNumber,
+      if (productId != null) 'product_id': productId,
+      if (productName != null) 'product_name': productName,
+      if (orderItemsSummary != null) 'order_items_summary': orderItemsSummary,
+      if (vendorId != null) 'vendor_id': vendorId,
+      if (vendorName != null) 'vendor_name': vendorName,
       'status': status.dbValue,
       'priority': priority.dbValue,
       'assigned_admin_id': assignedAdminId,
@@ -452,6 +609,12 @@ class SupportTicket extends Equatable {
         category,
         subject,
         orderId,
+        orderNumber,
+        productId,
+        productName,
+        orderItemsSummary,
+        vendorId,
+        vendorName,
         status,
         priority,
         assignedAdminId,
@@ -486,6 +649,10 @@ class SupportMessage extends Equatable {
     this.senderRole = 'customer',
     required this.message,
     this.isFromAdmin = false,
+    this.orderId,
+    this.orderNumber,
+    this.productName,
+    this.vendorName,
     this.attachmentUrl,
     this.attachmentPath,
     this.clientRequestId,
@@ -499,6 +666,10 @@ class SupportMessage extends Equatable {
   final String senderRole;
   final String message;
   final bool isFromAdmin;
+  final String? orderId;
+  final String? orderNumber;
+  final String? productName;
+  final String? vendorName;
   final String? attachmentUrl;
   final String? attachmentPath;
   final String? clientRequestId;
@@ -519,6 +690,10 @@ class SupportMessage extends Equatable {
           (isAdmin ? 'admin' : 'customer'),
       message: json['message']?.toString() ?? '',
       isFromAdmin: isAdmin,
+      orderId: json['order_id']?.toString(),
+      orderNumber: json['order_number']?.toString(),
+      productName: json['product_name']?.toString(),
+      vendorName: json['vendor_name']?.toString(),
       attachmentUrl: json['attachment_url']?.toString(),
       attachmentPath: json['attachment_path']?.toString(),
       clientRequestId: json['client_request_id']?.toString(),
@@ -536,6 +711,10 @@ class SupportMessage extends Equatable {
       'sender_role': senderRole,
       'message': message,
       'is_from_admin': isFromAdmin,
+      if (orderId != null) 'order_id': orderId,
+      if (orderNumber != null) 'order_number': orderNumber,
+      if (productName != null) 'product_name': productName,
+      if (vendorName != null) 'vendor_name': vendorName,
       if (attachmentUrl != null) 'attachment_url': attachmentUrl,
       if (attachmentPath != null) 'attachment_path': attachmentPath,
       if (clientRequestId != null) 'client_request_id': clientRequestId,
@@ -552,6 +731,10 @@ class SupportMessage extends Equatable {
         senderRole,
         message,
         isFromAdmin,
+        orderId,
+        orderNumber,
+        productName,
+        vendorName,
         attachmentUrl,
         attachmentPath,
         clientRequestId,
@@ -629,6 +812,12 @@ class SupportOutboxItem extends Equatable {
     this.category,
     this.priority,
     this.orderId,
+    this.orderNumber,
+    this.productId,
+    this.productName,
+    this.orderItemsSummary,
+    this.vendorId,
+    this.vendorName,
     this.userRole = 'customer',
     this.userName,
     this.userEmail,
@@ -651,6 +840,12 @@ class SupportOutboxItem extends Equatable {
   final String? category;
   final String? priority;
   final String? orderId;
+  final String? orderNumber;
+  final String? productId;
+  final String? productName;
+  final String? orderItemsSummary;
+  final String? vendorId;
+  final String? vendorName;
   final String userRole;
   final String? userName;
   final String? userEmail;
@@ -673,6 +868,12 @@ class SupportOutboxItem extends Equatable {
         if (category != null) 'category': category,
         if (priority != null) 'priority': priority,
         if (orderId != null) 'order_id': orderId,
+        if (orderNumber != null) 'order_number': orderNumber,
+        if (productId != null) 'product_id': productId,
+        if (productName != null) 'product_name': productName,
+        if (orderItemsSummary != null) 'order_items_summary': orderItemsSummary,
+        if (vendorId != null) 'vendor_id': vendorId,
+        if (vendorName != null) 'vendor_name': vendorName,
         'user_role': userRole,
         if (userName != null) 'user_name': userName,
         if (userEmail != null) 'user_email': userEmail,
@@ -698,6 +899,12 @@ class SupportOutboxItem extends Equatable {
       category: json['category']?.toString(),
       priority: json['priority']?.toString(),
       orderId: json['order_id']?.toString(),
+      orderNumber: json['order_number']?.toString(),
+      productId: json['product_id']?.toString(),
+      productName: json['product_name']?.toString(),
+      orderItemsSummary: json['order_items_summary']?.toString(),
+      vendorId: json['vendor_id']?.toString(),
+      vendorName: json['vendor_name']?.toString(),
       userRole: json['user_role']?.toString() ?? 'customer',
       userName: json['user_name']?.toString(),
       userEmail: json['user_email']?.toString(),
@@ -727,6 +934,12 @@ class SupportOutboxItem extends Equatable {
         category: category,
         priority: priority,
         orderId: orderId,
+        orderNumber: orderNumber,
+        productId: productId,
+        productName: productName,
+        orderItemsSummary: orderItemsSummary,
+        vendorId: vendorId,
+        vendorName: vendorName,
         userRole: userRole,
         userName: userName,
         userEmail: userEmail,

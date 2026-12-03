@@ -106,9 +106,10 @@
 
     "favorites": {
       "$uid": {
-        ".read": "auth != null && auth.uid === $uid",
+        ".read": "auth != null && (auth.uid === $uid || auth.token.admin === true || root.child('admins').child(auth.uid).val() === true)",
+        ".write": "auth != null && (auth.token.admin === true || root.child('admins').child(auth.uid).val() === true)",
         "$productId": {
-          ".write": "auth != null && auth.uid === $uid"
+          ".write": "auth != null && (auth.uid === $uid || auth.token.admin === true || root.child('admins').child(auth.uid).val() === true)"
         }
       }
     },

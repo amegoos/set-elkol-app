@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../../../../core/domain/entities/order_model.dart';
 import '../../../../core/domain/entities/support_ticket.dart';
 import '../../../../core/domain/entities/user_profile.dart';
 import '../../../../core/extensions/build_context_ext.dart';
@@ -17,6 +18,7 @@ import '../../../../core/widgets/app_loading.dart';
 import '../../../../core/widgets/app_smart_image.dart';
 import '../../../admin/presentation/providers/admin_providers.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
+import '../providers/customer_providers.dart';
 
 class TicketConversationScreen extends ConsumerStatefulWidget {
   const TicketConversationScreen({
@@ -459,13 +461,54 @@ class _TicketConversationScreenState
     final isOnline = ref.watch(firebaseOnlineProvider).asData?.value ?? true;
     final ticket = ticketAsync.asData?.value;
 
+    OrderModel? linkedOrder;
+    String? fallbackVendorName;
+    if (ticket?.orderId != null && ticket!.orderId!.trim().isNotEmpty) {
+      linkedOrder = ref
+          .watch(orderDetailProvider(ticket.orderId!.trim()))
+          .asData
+          ?.value;
+    }
+    if (widget.isAdminView && ticket != null) {
+      if (linkedOrder == null &&
+          ticket.orderId != null &&
+          ticket.orderId!.trim().isNotEmpty) {
+        final adminOrders =
+            ref.watch(adminOrdersProvider).asData?.value ?? const [];
+        for (final o in adminOrders) {
+          if (o.id == ticket.orderId!.trim()) {
+            linkedOrder = o;
+            break;
+          }
+        }
+      }
+      if ((ticket.vendorName == null || ticket.vendorName!.trim().isEmpty) &&
+          ticket.vendorId != null &&
+          ticket.vendorId!.trim().isNotEmpty) {
+        final vendors =
+            ref.watch(adminVendorsProvider).asData?.value ?? const [];
+        for (final v in vendors) {
+          if (v.id == ticket.vendorId!.trim()) {
+            fallbackVendorName = v.name;
+            break;
+          }
+        }
+      }
+    }
+    final orderCtx = ticket?.resolveOrderContext(
+      linkedOrder: linkedOrder,
+      fallbackVendorName: fallbackVendorName,
+    );
+
     return Scaffold(
       backgroundColor: context.scaffoldBg,
       appBar: AppBar(
         title: Text(
           ticket != null
-              ? '${ticket.displayCode} — ${ticket.subject}'
-              : context.tr('محادثة التذكرة', 'Ticket Conversation'),
+              ? (widget.isAdminView
+                  ? '${ticket.displayCode} — ${ticket.subject}'
+                  : ticket.subject)
+              : context.tr('رسالة الدعم', 'Support Message'),
           overflow: TextOverflow.ellipsis,
         ),
         actions: [
@@ -528,23 +571,25 @@ class _TicketConversationScreenState
                         ),
                       ),
                       const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 8, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: _priorityColor(ticket.priority)
-                              .withValues(alpha: 0.14),
-                          borderRadius: AppRadius.chip,
-                        ),
-                        child: Text(
-                          ticket.priority.label(isAr),
-                          style: AppTypography.labelSmall.copyWith(
-                            color: _priorityColor(ticket.priority),
-                            fontWeight: FontWeight.bold,
+                      if (widget.isAdminView) ...[
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: _priorityColor(ticket.priority)
+                                .withValues(alpha: 0.14),
+                            borderRadius: AppRadius.chip,
+                          ),
+                          child: Text(
+                            ticket.priority.label(isAr),
+                            style: AppTypography.labelSmall.copyWith(
+                              color: _priorityColor(ticket.priority),
+                              fontWeight: FontWeight.bold,
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 6),
+                        const SizedBox(width: 6),
+                      ],
                       Container(
                         padding: const EdgeInsets.symmetric(
                             horizontal: 8, vertical: 3),
@@ -564,83 +609,189 @@ class _TicketConversationScreenState
                     ],
                   ),
                   const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    children: [
-                      _MetaBadge(
-                        icon: Icons.confirmation_number_outlined,
-                        label: ticket.displayCode,
-                      ),
-                      _MetaBadge(
-                        icon: ticket.userRole == 'vendor'
-                            ? Icons.storefront_rounded
-                            : Icons.person_outline_rounded,
-                        label:
-                            '${ticket.userName ?? (isAr ? 'مستخدم' : 'User')} (${ticket.userRole == 'vendor' ? context.tr('طاهية', 'Vendor') : context.tr('عميل', 'Customer')})',
-                      ),
-                      if (ticket.userEmail != null &&
-                          ticket.userEmail!.isNotEmpty)
-                        _MetaBadge(
-                          icon: Icons.alternate_email_rounded,
-                          label: ticket.userEmail!,
+                  if (orderCtx != null && orderCtx.hasAny) ...[
+                    Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: AppColors.primary.withValues(alpha: 0.06),
+                        borderRadius: AppRadius.medium,
+                        border: Border.all(
+                          color: AppColors.primary.withValues(alpha: 0.2),
                         ),
-                      _MetaBadge(
-                        icon: Icons.category_outlined,
-                        label: ticket.category.label(isAr),
                       ),
-                      if (ticket.orderId != null && ticket.orderId!.isNotEmpty)
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (orderCtx.productName != null &&
+                              orderCtx.productName!.isNotEmpty)
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Icon(
+                                  Icons.restaurant_menu_rounded,
+                                  size: 15,
+                                  color: AppColors.primary,
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    '${context.tr('المنتج / الوجبة:', 'Product / Meal:')} ${orderCtx.productName!}',
+                                    style: AppTypography.labelMedium.copyWith(
+                                      color: AppColors.primary,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          if (orderCtx.orderNumber != null &&
+                              orderCtx.orderNumber!.isNotEmpty) ...[
+                            if (orderCtx.productName != null &&
+                                orderCtx.productName!.isNotEmpty)
+                              const SizedBox(height: 3),
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.receipt_long_outlined,
+                                  size: 14,
+                                  color: context.textSecondary,
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    '${context.tr('رقم الطلب:', 'Order:')} #${orderCtx.orderNumber!}',
+                                    style: AppTypography.bodySmall
+                                        .copyWith(color: context.textPrimary),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                          if (orderCtx.vendorName != null &&
+                              orderCtx.vendorName!.isNotEmpty) ...[
+                            const SizedBox(height: 3),
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.storefront_rounded,
+                                  size: 14,
+                                  color: context.textSecondary,
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    '${context.tr('المطبخ:', 'Vendor:')} ${orderCtx.vendorName!}',
+                                    style: AppTypography.bodySmall
+                                        .copyWith(color: context.textPrimary),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                  if (!widget.isAdminView)
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
                         _MetaBadge(
-                          icon: Icons.receipt_long_outlined,
-                          label: '#${ticket.orderId}',
-                        ),
-                      if (ticket.assignedAdminName != null ||
-                          ticket.assignedAdminId != null)
-                        _MetaBadge(
-                          icon: Icons.support_agent_rounded,
+                          icon: Icons.mail_outline_rounded,
                           label: context.tr(
-                            'المسؤول: ${ticket.assignedAdminName ?? ticket.assignedAdminEmail ?? ticket.assignedAdminId}',
-                            'Assigned: ${ticket.assignedAdminName ?? ticket.assignedAdminEmail ?? ticket.assignedAdminId}',
+                            'الدعم الفني • setelkol.support@gmail.com',
+                            'Support • setelkol.support@gmail.com',
                           ),
                         ),
-                      _MetaBadge(
-                        icon: Icons.timer_outlined,
-                        label: context.tr(
-                          'أول رد: ${SupportTicket.formatDuration(ticket.firstResponseDuration, isAr: isAr)}',
-                          '1st Resp: ${SupportTicket.formatDuration(ticket.firstResponseDuration, isAr: isAr)}',
-                        ),
-                      ),
-                      if (ticket.resolutionDuration != null)
                         _MetaBadge(
-                          icon: Icons.task_alt_rounded,
-                          label: context.tr(
-                            'زمن الحل: ${SupportTicket.formatDuration(ticket.resolutionDuration, isAr: isAr)}',
-                            'Resolved: ${SupportTicket.formatDuration(ticket.resolutionDuration, isAr: isAr)}',
-                          ),
+                          icon: Icons.schedule_rounded,
+                          label: _formatDate(ticket.createdAt),
                         ),
-                      if (ticket.isOverdue)
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 8, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: AppColors.error.withValues(alpha: 0.14),
-                            borderRadius: AppRadius.chip,
+                      ],
+                    )
+                  else
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        _MetaBadge(
+                          icon: Icons.confirmation_number_outlined,
+                          label: ticket.displayCode,
+                        ),
+                        _MetaBadge(
+                          icon: ticket.userRole == 'vendor'
+                              ? Icons.storefront_rounded
+                              : Icons.person_outline_rounded,
+                          label:
+                              '${ticket.userName ?? (isAr ? 'مستخدم' : 'User')} (${ticket.userRole == 'vendor' ? context.tr('طاهية', 'Vendor') : context.tr('عميل', 'Customer')})',
+                        ),
+                        if (ticket.userEmail != null &&
+                            ticket.userEmail!.isNotEmpty)
+                          _MetaBadge(
+                            icon: Icons.alternate_email_rounded,
+                            label: ticket.userEmail!,
                           ),
-                          child: Text(
-                            context.tr('متأخرة SLA', 'Overdue SLA'),
-                            style: AppTypography.labelSmall.copyWith(
-                              color: AppColors.error,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 11,
+                        _MetaBadge(
+                          icon: Icons.category_outlined,
+                          label: ticket.category.label(isAr),
+                        ),
+                        if (ticket.orderId != null && ticket.orderId!.isNotEmpty)
+                          _MetaBadge(
+                            icon: Icons.receipt_long_outlined,
+                            label:
+                                '#${orderCtx?.orderNumber ?? ticket.orderId!}',
+                          ),
+                        if (ticket.assignedAdminName != null ||
+                            ticket.assignedAdminId != null)
+                          _MetaBadge(
+                            icon: Icons.support_agent_rounded,
+                            label: context.tr(
+                              'المسؤول: ${ticket.assignedAdminName ?? ticket.assignedAdminEmail ?? ticket.assignedAdminId}',
+                              'Assigned: ${ticket.assignedAdminName ?? ticket.assignedAdminEmail ?? ticket.assignedAdminId}',
                             ),
                           ),
+                        _MetaBadge(
+                          icon: Icons.timer_outlined,
+                          label: context.tr(
+                            'أول رد: ${SupportTicket.formatDuration(ticket.firstResponseDuration, isAr: isAr)}',
+                            '1st Resp: ${SupportTicket.formatDuration(ticket.firstResponseDuration, isAr: isAr)}',
+                          ),
                         ),
-                      _MetaBadge(
-                        icon: Icons.schedule_rounded,
-                        label: _formatDate(ticket.createdAt),
-                      ),
-                    ],
-                  ),
+                        if (ticket.resolutionDuration != null)
+                          _MetaBadge(
+                            icon: Icons.task_alt_rounded,
+                            label: context.tr(
+                              'زمن الحل: ${SupportTicket.formatDuration(ticket.resolutionDuration, isAr: isAr)}',
+                              'Resolved: ${SupportTicket.formatDuration(ticket.resolutionDuration, isAr: isAr)}',
+                            ),
+                          ),
+                        if (ticket.isOverdue)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: AppColors.error.withValues(alpha: 0.14),
+                              borderRadius: AppRadius.chip,
+                            ),
+                            child: Text(
+                              context.tr('متأخرة SLA', 'Overdue SLA'),
+                              style: AppTypography.labelSmall.copyWith(
+                                color: AppColors.error,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ),
+                        _MetaBadge(
+                          icon: Icons.schedule_rounded,
+                          label: _formatDate(ticket.createdAt),
+                        ),
+                      ],
+                    ),
                   if (widget.isAdminView) ...[
                     const Divider(height: 16),
                     Wrap(
@@ -793,6 +944,55 @@ class _TicketConversationScreenState
                               ],
                             ),
                             const SizedBox(height: 5),
+                            Builder(
+                              builder: (context) {
+                                final explicitProduct =
+                                    !SupportTicket.isGenericMealLabel(
+                                            msg.productName)
+                                        ? msg.productName!.trim()
+                                        : null;
+                                final resolvedProduct = explicitProduct ??
+                                    (!msg.isFromAdmin && idx == 0
+                                        ? orderCtx?.productName
+                                        : null);
+                                final resolvedOrderNo =
+                                    msg.orderNumber ??
+                                    (!msg.isFromAdmin && idx == 0
+                                        ? orderCtx?.orderNumber
+                                        : null);
+                                if ((resolvedProduct == null ||
+                                        resolvedProduct.isEmpty) &&
+                                    (resolvedOrderNo == null ||
+                                        resolvedOrderNo.isEmpty)) {
+                                  return const SizedBox.shrink();
+                                }
+                                final parts = [
+                                  if (resolvedProduct != null &&
+                                      resolvedProduct.isNotEmpty)
+                                    '${context.tr('المنتج:', 'Product:')} $resolvedProduct',
+                                  if (resolvedOrderNo != null &&
+                                      resolvedOrderNo.isNotEmpty)
+                                    '#$resolvedOrderNo',
+                                ].join(' • ');
+                                return Container(
+                                  margin: const EdgeInsets.only(bottom: 5),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: AppColors.primary
+                                        .withValues(alpha: 0.08),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    parts,
+                                    style: AppTypography.labelSmall.copyWith(
+                                      color: AppColors.primary,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
                             Text(
                               msg.message,
                               style: AppTypography.bodyMedium.copyWith(

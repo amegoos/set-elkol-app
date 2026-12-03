@@ -13,6 +13,7 @@ import 'package:hive_flutter/hive_flutter.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../features/auth/presentation/providers/auth_provider.dart';
+import '../domain/entities/order_model.dart';
 import '../domain/entities/support_ticket.dart';
 import '../network/firebase_providers.dart';
 
@@ -335,6 +336,12 @@ class SupportService {
     String? userEmail,
     SupportCategory category = SupportCategory.general,
     String? orderId,
+    String? orderNumber,
+    String? productId,
+    String? productName,
+    String? orderItemsSummary,
+    String? vendorId,
+    String? vendorName,
     TicketPriority priority = TicketPriority.normal,
     String? attachmentUrl,
     String? attachmentPath,
@@ -349,6 +356,12 @@ class SupportService {
       userEmail: userEmail,
       category: category,
       orderId: orderId,
+      orderNumber: orderNumber,
+      productId: productId,
+      productName: productName,
+      orderItemsSummary: orderItemsSummary,
+      vendorId: vendorId,
+      vendorName: vendorName,
       priority: priority,
       attachmentUrl: attachmentUrl,
       attachmentPath: attachmentPath,
@@ -356,6 +369,120 @@ class SupportService {
       queueIfOffline: false,
     );
     return res.ticket;
+  }
+
+  /// Resolves real product, order number, and vendor details from RTDB when only [orderId] is known.
+  Future<({
+    String? orderNumber,
+    String? productId,
+    String? productName,
+    String? orderItemsSummary,
+    String? vendorId,
+    String? vendorName,
+  })> _resolveOrderMeta({
+    required String orderId,
+    String? orderNumber,
+    String? productId,
+    String? productName,
+    String? orderItemsSummary,
+    String? vendorId,
+    String? vendorName,
+  }) async {
+    var resolvedOrderNumber = orderNumber?.trim();
+    var resolvedProductId = productId?.trim();
+    var resolvedProductName = productName?.trim();
+    var resolvedItemsSummary = orderItemsSummary?.trim();
+    var resolvedVendorId = vendorId?.trim();
+    var resolvedVendorName = vendorName?.trim();
+
+    if ((resolvedOrderNumber != null && resolvedOrderNumber.isNotEmpty) &&
+        (resolvedProductName != null && resolvedProductName.isNotEmpty) &&
+        (resolvedVendorName != null && resolvedVendorName.isNotEmpty)) {
+      return (
+        orderNumber: resolvedOrderNumber,
+        productId: resolvedProductId,
+        productName: resolvedProductName,
+        orderItemsSummary: resolvedItemsSummary,
+        vendorId: resolvedVendorId,
+        vendorName: resolvedVendorName,
+      );
+    }
+
+    try {
+      final snap = await _db
+          .ref('orders/$orderId')
+          .get()
+          .timeout(const Duration(seconds: 4));
+      if (snap.exists && snap.value is Map) {
+        final raw = Map<String, dynamic>.from(snap.value as Map);
+        raw['id'] ??= orderId;
+        final order = OrderModel.fromJson(raw);
+        if (resolvedOrderNumber == null || resolvedOrderNumber.isEmpty) {
+          resolvedOrderNumber = order.orderNumber?.trim();
+        }
+        if (resolvedVendorId == null || resolvedVendorId.isEmpty) {
+          resolvedVendorId = order.vendorId?.trim();
+        }
+        if (resolvedVendorName == null || resolvedVendorName.isEmpty) {
+          resolvedVendorName = order.vendorName?.trim();
+        }
+        if (resolvedItemsSummary == null || resolvedItemsSummary.isEmpty) {
+          resolvedItemsSummary = SupportTicket.formatOrderItemsLabel(order);
+        }
+        if (resolvedProductName == null ||
+            resolvedProductName.isEmpty ||
+            SupportTicket.isGenericMealLabel(resolvedProductName)) {
+          final items = SupportTicket.extractOrderItems(order);
+          if (resolvedProductId != null && resolvedProductId.isNotEmpty) {
+            final match =
+                items.where((it) => it.productId == resolvedProductId).firstOrNull;
+            if (match != null) resolvedProductName = match.productName;
+          }
+          resolvedProductName ??= resolvedItemsSummary;
+          if ((resolvedProductId == null || resolvedProductId.isEmpty) &&
+              items.length == 1) {
+            resolvedProductId = items.first.productId;
+          }
+        }
+      }
+      if ((resolvedVendorName == null || resolvedVendorName.isEmpty) &&
+          resolvedVendorId != null &&
+          resolvedVendorId.isNotEmpty) {
+        final vSnap = await _db
+            .ref('vendors/$resolvedVendorId')
+            .get()
+            .timeout(const Duration(seconds: 3));
+        if (vSnap.exists && vSnap.value is Map) {
+          final vm = Map<String, dynamic>.from(vSnap.value as Map);
+          resolvedVendorName =
+              (vm['shop_name'] ?? vm['business_name'] ?? '').toString().trim();
+        }
+      }
+    } catch (_) {}
+
+    return (
+      orderNumber: (resolvedOrderNumber != null && resolvedOrderNumber.isNotEmpty)
+          ? resolvedOrderNumber
+          : null,
+      productId: (resolvedProductId != null && resolvedProductId.isNotEmpty)
+          ? resolvedProductId
+          : null,
+      productName: (resolvedProductName != null &&
+              resolvedProductName.isNotEmpty &&
+              !SupportTicket.isGenericMealLabel(resolvedProductName))
+          ? resolvedProductName
+          : null,
+      orderItemsSummary:
+          (resolvedItemsSummary != null && resolvedItemsSummary.isNotEmpty)
+              ? resolvedItemsSummary
+              : null,
+      vendorId: (resolvedVendorId != null && resolvedVendorId.isNotEmpty)
+          ? resolvedVendorId
+          : null,
+      vendorName: (resolvedVendorName != null && resolvedVendorName.isNotEmpty)
+          ? resolvedVendorName
+          : null,
+    );
   }
 
   Future<SupportActionResult> createTicketWithResult({
@@ -367,6 +494,12 @@ class SupportService {
     String? userEmail,
     SupportCategory category = SupportCategory.general,
     String? orderId,
+    String? orderNumber,
+    String? productId,
+    String? productName,
+    String? orderItemsSummary,
+    String? vendorId,
+    String? vendorName,
     TicketPriority priority = TicketPriority.normal,
     String? attachmentUrl,
     String? attachmentPath,
@@ -386,6 +519,14 @@ class SupportService {
       );
     }
 
+    var resolvedOrderNumber = orderNumber?.trim();
+    var resolvedProductId = productId?.trim();
+    var resolvedProductName =
+        SupportTicket.isGenericMealLabel(productName) ? null : productName?.trim();
+    var resolvedItemsSummary = orderItemsSummary?.trim();
+    var resolvedVendorId = vendorId?.trim();
+    var resolvedVendorName = vendorName?.trim();
+
     final reqId = clientRequestId ?? newClientRequestId();
     final online = await hasNetworkConnection();
     if (!online && queueIfOffline) {
@@ -397,6 +538,12 @@ class SupportService {
         category: category,
         priority: priority,
         orderId: cleanOrderId,
+        orderNumber: resolvedOrderNumber,
+        productId: resolvedProductId,
+        productName: resolvedProductName,
+        orderItemsSummary: resolvedItemsSummary,
+        vendorId: resolvedVendorId,
+        vendorName: resolvedVendorName,
         userRole: userRole,
         userName: userName,
         userEmail: userEmail,
@@ -405,6 +552,24 @@ class SupportService {
         error: 'Offline',
       );
       return const SupportActionResult(ok: false, queuedOffline: true);
+    }
+
+    if (cleanOrderId != null) {
+      final meta = await _resolveOrderMeta(
+        orderId: cleanOrderId,
+        orderNumber: resolvedOrderNumber,
+        productId: resolvedProductId,
+        productName: resolvedProductName,
+        orderItemsSummary: resolvedItemsSummary,
+        vendorId: resolvedVendorId,
+        vendorName: resolvedVendorName,
+      );
+      resolvedOrderNumber = meta.orderNumber ?? resolvedOrderNumber;
+      resolvedProductId = meta.productId ?? resolvedProductId;
+      resolvedProductName = meta.productName ?? resolvedProductName;
+      resolvedItemsSummary = meta.orderItemsSummary ?? resolvedItemsSummary;
+      resolvedVendorId = meta.vendorId ?? resolvedVendorId;
+      resolvedVendorName = meta.vendorName ?? resolvedVendorName;
     }
 
     String? resolvedUrl = attachmentUrl;
@@ -430,6 +595,12 @@ class SupportService {
             category: category,
             priority: priority,
             orderId: cleanOrderId,
+            orderNumber: resolvedOrderNumber,
+            productId: resolvedProductId,
+            productName: resolvedProductName,
+            orderItemsSummary: resolvedItemsSummary,
+            vendorId: resolvedVendorId,
+            vendorName: resolvedVendorName,
             userRole: userRole,
             userName: userName,
             userEmail: userEmail,
@@ -459,6 +630,9 @@ class SupportService {
               'priority': priority.dbValue,
               'client_request_id': reqId,
               if (cleanOrderId != null) 'order_id': cleanOrderId,
+              if (resolvedProductId != null) 'product_id': resolvedProductId,
+              if (resolvedProductName != null)
+                'product_name': resolvedProductName,
               if (userName != null) 'user_name': userName,
               if (userEmail != null) 'user_email': userEmail,
               if (resolvedUrl != null) 'attachment_url': resolvedUrl,
@@ -512,6 +686,13 @@ class SupportService {
         'category': category.dbValue,
         'subject': cleanSubject,
         if (cleanOrderId != null) 'order_id': cleanOrderId,
+        if (resolvedOrderNumber != null) 'order_number': resolvedOrderNumber,
+        if (resolvedProductId != null) 'product_id': resolvedProductId,
+        if (resolvedProductName != null) 'product_name': resolvedProductName,
+        if (resolvedItemsSummary != null)
+          'order_items_summary': resolvedItemsSummary,
+        if (resolvedVendorId != null) 'vendor_id': resolvedVendorId,
+        if (resolvedVendorName != null) 'vendor_name': resolvedVendorName,
         'status': TicketStatus.open.dbValue,
         'priority': priority.dbValue,
         'last_message': cleanMessage,
@@ -539,6 +720,10 @@ class SupportService {
         'sender_role': normalizedRole,
         'message': cleanMessage,
         'is_from_admin': false,
+        if (cleanOrderId != null) 'order_id': cleanOrderId,
+        if (resolvedOrderNumber != null) 'order_number': resolvedOrderNumber,
+        if (resolvedProductName != null) 'product_name': resolvedProductName,
+        if (resolvedVendorName != null) 'vendor_name': resolvedVendorName,
         if (resolvedUrl != null) 'attachment_url': resolvedUrl,
         if (resolvedPath != null) 'attachment_path': resolvedPath,
         'client_request_id': reqId,
@@ -560,6 +745,12 @@ class SupportService {
           category: category,
           priority: priority,
           orderId: cleanOrderId,
+          orderNumber: resolvedOrderNumber,
+          productId: resolvedProductId,
+          productName: resolvedProductName,
+          orderItemsSummary: resolvedItemsSummary,
+          vendorId: resolvedVendorId,
+          vendorName: resolvedVendorName,
           userRole: userRole,
           userName: userName,
           userEmail: userEmail,
@@ -585,6 +776,12 @@ class SupportService {
     required SupportCategory category,
     required TicketPriority priority,
     required String? orderId,
+    String? orderNumber,
+    String? productId,
+    String? productName,
+    String? orderItemsSummary,
+    String? vendorId,
+    String? vendorName,
     required String userRole,
     required String? userName,
     required String? userEmail,
@@ -605,6 +802,12 @@ class SupportService {
         category: category.dbValue,
         priority: priority.dbValue,
         orderId: orderId,
+        orderNumber: orderNumber,
+        productId: productId,
+        productName: productName,
+        orderItemsSummary: orderItemsSummary,
+        vendorId: vendorId,
+        vendorName: vendorName,
         userRole: userRole,
         userName: userName,
         userEmail: userEmail,
@@ -1020,6 +1223,12 @@ class SupportService {
         userEmail: item.userEmail,
         category: SupportCategory.fromString(item.category),
         orderId: item.orderId,
+        orderNumber: item.orderNumber,
+        productId: item.productId,
+        productName: item.productName,
+        orderItemsSummary: item.orderItemsSummary,
+        vendorId: item.vendorId,
+        vendorName: item.vendorName,
         priority: TicketPriority.fromString(item.priority),
         pendingAttachmentBytes: bytes,
         pendingAttachmentFileName: item.attachmentFileName,

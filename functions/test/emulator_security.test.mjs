@@ -1179,4 +1179,155 @@ test("Firebase Emulator Security & Cloud Functions Suite", async (t) => {
     });
     assert.equal(v1ReadFallback.data.status, "accepted");
   });
+
+  await t.test("SUP-03: createSupportTicket enriches actual product, order_number, and vendor from order", async () => {
+    const prodNameOrder = await callFunction("createOrder", customerA.token, {
+      items: [{ product_id: "prod1", quantity: 1 }],
+      delivery_type: "delivery",
+      payment_method: "cash_on_delivery",
+    });
+    assert.equal(prodNameOrder.status, 200);
+    const createdOrd = prodNameOrder.json.result;
+
+    const supRes = await callFunction("createSupportTicket", customerA.token, {
+      subject: "مشكلة في الوجبة",
+      message: "الأكل وصل بارد",
+      category: "order_issue",
+      order_id: createdOrd.id,
+      client_request_id: "sup03_prod_enrich_1",
+    });
+    assert.equal(supRes.status, 200, `Expected 200, got ${JSON.stringify(supRes.json)}`);
+    const tkt = supRes.json.result.ticket;
+    const initMsg = supRes.json.result.initial_message;
+    assert.equal(tkt.order_id, createdOrd.id);
+    assert.equal(tkt.order_number, createdOrd.order_number);
+    assert.equal(tkt.product_name, "طاجن بامية باللحمة");
+    assert.equal(tkt.product_id, "prod1");
+    assert.equal(tkt.vendor_id, vendor1.uid);
+    assert.equal(tkt.vendor_name, "مطبخ أم أحمد");
+    assert.equal(initMsg.product_name, "طاجن بامية باللحمة");
+    assert.equal(initMsg.order_number, createdOrd.order_number);
+    assert.equal(initMsg.vendor_name, "مطبخ أم أحمد");
+  });
+
+  await t.test("ADM-DEL-01: adminManageUser(delete) enforces RBAC, blocks self/admin delete, removes auth/PII & preserves financial/support logs", async () => {
+    const disposable = await createUser("disposable_vendor@example.com");
+    await dbRequest(`profiles/${disposable.uid}`, "PUT", {
+      admin: true,
+      body: { id: disposable.uid, email: "disposable_vendor@example.com", full_name: "بائع تجريبي", role: "vendor" },
+    });
+    await dbRequest(`vendors/${disposable.uid}`, "PUT", {
+      admin: true,
+      body: { id: disposable.uid, owner_id: disposable.uid, shop_name: "مطبخ قابل للحذف", is_verified: true, is_active: true },
+    });
+    await dbRequest(`vendors_private/${disposable.uid}`, "PUT", {
+      admin: true,
+      body: { national_id: "29901011234567" },
+    });
+    await dbRequest(`addresses/${disposable.uid}/addr1`, "PUT", {
+      admin: true,
+      body: { user_id: disposable.uid, governorate: "القاهرة", area: "المعادي" },
+    });
+    await dbRequest(`favorites/${disposable.uid}/prod1`, "PUT", {
+      admin: true,
+      body: true,
+    });
+    await dbRequest(`notifications/${disposable.uid}/n1`, "PUT", {
+      admin: true,
+      body: { id: "n1", title: "تنبيه" },
+    });
+    await dbRequest("products/disp_prod1", "PUT", {
+      admin: true,
+      body: { id: "disp_prod1", vendor_id: disposable.uid, name: "كشري بيتي", price: 65, is_available: true, is_deleted: false },
+    });
+    await dbRequest("orders/disp_ord1", "PUT", {
+      admin: true,
+      body: {
+        id: "disp_ord1",
+        order_number: "SK-DISP-01",
+        customer_id: customerA.uid,
+        vendor_id: disposable.uid,
+        items: [{ product_id: "disp_prod1", product_name: "كشري بيتي", unit_price: 65, quantity: 1, total_price: 65 }],
+        subtotal: 65,
+        total_amount: 65,
+        status: "completed",
+        payment_status: "verified",
+      },
+    });
+    await dbRequest("payment_transactions/disp_tx1", "PUT", {
+      admin: true,
+      body: { id: "disp_tx1", order_id: "disp_ord1", user_id: customerA.uid, amount: 65, method: "cash_on_delivery", status: "verified" },
+    });
+    await dbRequest("support_tickets/disp_tkt1", "PUT", {
+      admin: true,
+      body: { id: "disp_tkt1", user_id: disposable.uid, subject: "استفسار سابق", status: "resolved", created_at: "2026-12-01T10:00:00Z", updated_at: "2026-12-01T10:00:00Z" },
+    });
+
+    // Non-admin cannot delete accounts
+    const nonAdminDel = await callFunction("adminManageUser", customerB.token, {
+      user_id: disposable.uid,
+      action: "delete",
+    });
+    assert.notEqual(nonAdminDel.status, 200);
+
+    // Admin cannot self-delete
+    const selfDel = await callFunction("adminManageUser", adminUser.token, {
+      user_id: adminUser.uid,
+      action: "delete",
+    });
+    assert.notEqual(selfDel.status, 200);
+
+    // Admin cannot delete another admin
+    const admin2 = await createUser("secondadmin@example.com");
+    await dbRequest(`admins/${admin2.uid}`, "PUT", { admin: true, body: true });
+    const delOtherAdmin = await callFunction("adminManageUser", adminUser.token, {
+      user_id: admin2.uid,
+      action: "delete",
+    });
+    assert.notEqual(delOtherAdmin.status, 200);
+
+    // Admin deletes disposable vendor account cleanly
+    const delOk = await callFunction("adminManageUser", adminUser.token, {
+      user_id: disposable.uid,
+      action: "delete",
+    });
+    assert.equal(delOk.status, 200, `Expected 200 delete, got ${JSON.stringify(delOk.json)}`);
+    assert.equal(delOk.json.result.deleted, true);
+    assert.equal(delOk.json.result.auth_deleted, true);
+
+    // Firebase Auth user is gone (login fails)
+    const signInAttempt = await fetch(
+      `${AUTH_URL}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=fake-api-key`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "disposable_vendor@example.com", password: "Password123!", returnSecureToken: true }),
+      }
+    );
+    assert.notEqual(signInAttempt.status, 200);
+
+    // Personal/transient nodes removed, vendor deactivated, products soft-deleted
+    const pAfter = await dbRequest(`profiles/${disposable.uid}`, "GET", { admin: true });
+    assert.equal(pAfter.data, null);
+    const addrAfter = await dbRequest(`addresses/${disposable.uid}`, "GET", { admin: true });
+    assert.equal(addrAfter.data, null);
+    const favAfter = await dbRequest(`favorites/${disposable.uid}`, "GET", { admin: true });
+    assert.equal(favAfter.data, null);
+    const vPrivAfter = await dbRequest(`vendors_private/${disposable.uid}`, "GET", { admin: true });
+    assert.equal(vPrivAfter.data, null);
+    const vendorAfter = await dbRequest(`vendors/${disposable.uid}`, "GET", { admin: true });
+    assert.equal(vendorAfter.data.is_active, false);
+    assert.equal(vendorAfter.data.owner_deleted, true);
+    const prodAfter = await dbRequest("products/disp_prod1", "GET", { admin: true });
+    assert.equal(prodAfter.data.is_deleted, true);
+    assert.equal(prodAfter.data.is_available, false);
+
+    // Financial & support history strictly preserved
+    const ordAfter = await dbRequest("orders/disp_ord1", "GET", { admin: true });
+    assert.equal(ordAfter.data.order_number, "SK-DISP-01");
+    const txAfter = await dbRequest("payment_transactions/disp_tx1", "GET", { admin: true });
+    assert.equal(txAfter.data.amount, 65);
+    const tktAfter = await dbRequest("support_tickets/disp_tkt1", "GET", { admin: true });
+    assert.equal(tktAfter.data.subject, "استفسار سابق");
+  });
 });
